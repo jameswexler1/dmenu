@@ -1,0 +1,2525 @@
+
+=== ./copiartudo.py ===
+import os
+
+# Scan current directory
+root_dir = "."
+output_file = "merged_outputluke.txt"
+
+with open(output_file, "wb") as out_f:  # open in binary mode for all file types
+    for dirpath, dirnames, filenames in os.walk(root_dir):
+        # Skip hidden directories
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+
+        for filename in filenames:
+            # Skip hidden files and the output file itself
+            if filename.startswith(".") or filename == output_file:
+                continue
+
+            file_path = os.path.join(dirpath, filename)
+
+            # Write header
+            header = f"\n=== {file_path} ===\n".encode('utf-8')
+            out_f.write(header)
+
+            try:
+                # Read file in binary mode
+                with open(file_path, "rb") as in_f:
+                    out_f.write(in_f.read())
+            except Exception as e:
+                # Log any errors
+                error_msg = f"\n[Error reading {file_path}: {e}]\n".encode('utf-8')
+                out_f.write(error_msg)
+
+            out_f.write(b"\n\n")  # separate files
+
+
+
+=== ./util.c ===
+/* See LICENSE file for copyright and license details. */
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "util.h"
+
+void
+die(const char *fmt, ...)
+{
+	va_list ap;
+	int saved_errno;
+
+	saved_errno = errno;
+
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+
+	if (fmt[0] && fmt[strlen(fmt)-1] == ':')
+		fprintf(stderr, " %s", strerror(saved_errno));
+	fputc('\n', stderr);
+
+	exit(1);
+}
+
+void *
+ecalloc(size_t nmemb, size_t size)
+{
+	void *p;
+
+	if (!(p = calloc(nmemb, size)))
+		die("calloc:");
+	return p;
+}
+
+
+
+=== ./stest.c ===
+/* See LICENSE file for copyright and license details. */
+#include <sys/stat.h>
+
+#include <dirent.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "arg.h"
+char *argv0;
+
+#define FLAG(x)  (flag[(x)-'a'])
+
+static void test(const char *, const char *);
+static void usage(void);
+
+static int match = 0;
+static int flag[26];
+static struct stat old, new;
+
+static void
+test(const char *path, const char *name)
+{
+	struct stat st, ln;
+
+	if ((!stat(path, &st) && (FLAG('a') || name[0] != '.')        /* hidden files      */
+	&& (!FLAG('b') || S_ISBLK(st.st_mode))                        /* block special     */
+	&& (!FLAG('c') || S_ISCHR(st.st_mode))                        /* character special */
+	&& (!FLAG('d') || S_ISDIR(st.st_mode))                        /* directory         */
+	&& (!FLAG('e') || access(path, F_OK) == 0)                    /* exists            */
+	&& (!FLAG('f') || S_ISREG(st.st_mode))                        /* regular file      */
+	&& (!FLAG('g') || st.st_mode & S_ISGID)                       /* set-group-id flag */
+	&& (!FLAG('h') || (!lstat(path, &ln) && S_ISLNK(ln.st_mode))) /* symbolic link     */
+	&& (!FLAG('n') || st.st_mtime > new.st_mtime)                 /* newer than file   */
+	&& (!FLAG('o') || st.st_mtime < old.st_mtime)                 /* older than file   */
+	&& (!FLAG('p') || S_ISFIFO(st.st_mode))                       /* named pipe        */
+	&& (!FLAG('r') || access(path, R_OK) == 0)                    /* readable          */
+	&& (!FLAG('s') || st.st_size > 0)                             /* not empty         */
+	&& (!FLAG('u') || st.st_mode & S_ISUID)                       /* set-user-id flag  */
+	&& (!FLAG('w') || access(path, W_OK) == 0)                    /* writable          */
+	&& (!FLAG('x') || access(path, X_OK) == 0)) != FLAG('v')) {   /* executable        */
+		if (FLAG('q'))
+			exit(0);
+		match = 1;
+		puts(name);
+	}
+}
+
+static void
+usage(void)
+{
+	fprintf(stderr, "usage: %s [-abcdefghlpqrsuvwx] "
+	        "[-n file] [-o file] [file...]\n", argv0);
+	exit(2); /* like test(1) return > 1 on error */
+}
+
+int
+main(int argc, char *argv[])
+{
+	struct dirent *d;
+	char path[PATH_MAX], *line = NULL, *file;
+	size_t linesiz = 0;
+	ssize_t n;
+	DIR *dir;
+	int r;
+
+	ARGBEGIN {
+	case 'n': /* newer than file */
+	case 'o': /* older than file */
+		file = EARGF(usage());
+		if (!(FLAG(ARGC()) = !stat(file, (ARGC() == 'n' ? &new : &old))))
+			perror(file);
+		break;
+	default:
+		/* miscellaneous operators */
+		if (strchr("abcdefghlpqrsuvwx", ARGC()))
+			FLAG(ARGC()) = 1;
+		else
+			usage(); /* unknown flag */
+	} ARGEND;
+
+	if (!argc) {
+		/* read list from stdin */
+		while ((n = getline(&line, &linesiz, stdin)) > 0) {
+			if (line[n - 1] == '\n')
+				line[n - 1] = '\0';
+			test(line, line);
+		}
+		free(line);
+	} else {
+		for (; argc; argc--, argv++) {
+			if (FLAG('l') && (dir = opendir(*argv))) {
+				/* test directory contents */
+				while ((d = readdir(dir))) {
+					r = snprintf(path, sizeof path, "%s/%s",
+					             *argv, d->d_name);
+					if (r >= 0 && (size_t)r < sizeof path)
+						test(path, d->d_name);
+				}
+				closedir(dir);
+			} else {
+				test(*argv, *argv);
+			}
+		}
+	}
+	return match ? 0 : 1;
+}
+
+
+
+=== ./dmenu.c ===
+/* See LICENSE file for copyright and license details. */
+#include <ctype.h>
+#include <locale.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#include <X11/Xutil.h>
+#ifdef XINERAMA
+#include <X11/extensions/Xinerama.h>
+#endif
+#include <X11/Xft/Xft.h>
+#include <X11/Xresource.h>
+
+#include "drw.h"
+#include "util.h"
+
+/* macros */
+#define INTERSECT(x,y,w,h,r)  (MAX(0, MIN((x)+(w),(r).x_org+(r).width)  - MAX((x),(r).x_org)) \
+                             * MAX(0, MIN((y)+(h),(r).y_org+(r).height) - MAX((y),(r).y_org)))
+#define TEXTW(X)              (drw_fontset_getwidth(drw, (X)) + lrpad)
+
+/* enums */
+enum { SchemeNorm, SchemeSel, SchemeOut, SchemeLast }; /* color schemes */
+
+struct item {
+	char *text;
+	struct item *left, *right;
+	int out;
+};
+
+static char text[BUFSIZ] = "";
+static char *embed;
+static int bh, mw, mh;
+static int inputw = 0, promptw, passwd = 0;
+static int lrpad; /* sum of left and right padding */
+static int reject_no_match = 0;
+static size_t cursor;
+static struct item *items = NULL;
+static struct item *matches, *matchend;
+static struct item *prev, *curr, *next, *sel;
+static int mon = -1, screen;
+
+static Atom clip, utf8;
+static Display *dpy;
+static Window root, parentwin, win;
+static XIC xic;
+
+static Drw *drw;
+static int usergb = 0;
+static Visual *visual;
+static int depth;
+static Colormap cmap;
+static Clr *scheme[SchemeLast];
+
+#include "config.h"
+
+static int (*fstrncmp)(const char *, const char *, size_t) = strncmp;
+static char *(*fstrstr)(const char *, const char *) = strstr;
+
+static unsigned int
+textw_clamp(const char *str, unsigned int n)
+{
+	unsigned int w = drw_fontset_getwidth_clamp(drw, str, n) + lrpad;
+	return MIN(w, n);
+}
+
+static void
+xinitvisual()
+{
+	XVisualInfo *infos;
+	XRenderPictFormat *fmt;
+	int nitems;
+	int i;
+
+	XVisualInfo tpl = {
+		.screen = screen,
+		.depth = 32,
+		.class = TrueColor
+	};
+
+	long masks = VisualScreenMask | VisualDepthMask | VisualClassMask;
+
+	infos = XGetVisualInfo(dpy, masks, &tpl, &nitems);
+	visual = NULL;
+
+	for (i = 0; i < nitems; i++){
+		fmt = XRenderFindVisualFormat(dpy, infos[i].visual);
+		if (fmt->type == PictTypeDirect && fmt->direct.alphaMask) {
+			visual = infos[i].visual;
+			depth = infos[i].depth;
+			cmap = XCreateColormap(dpy, root, visual, AllocNone);
+			usergb = 1;
+			break;
+		}
+	}
+
+	XFree(infos);
+
+	if (! visual) {
+		visual = DefaultVisual(dpy, screen);
+		depth = DefaultDepth(dpy, screen);
+		cmap = DefaultColormap(dpy, screen);
+	}
+}
+
+static void
+read_Xresources(void)
+{
+	XrmInitialize();
+
+	char* xrm;
+	if ((xrm = XResourceManagerString(dpy))) {
+		char *type;
+		XrmDatabase xdb = XrmGetStringDatabase(xrm);
+		XrmValue xval;
+
+		if (XrmGetResource(xdb, "dmenu.font", "*", &type, &xval) == True)
+			fonts[0] = strdup(xval.addr);
+		if (XrmGetResource(xdb, "dmenu.color0", "*", &type, &xval) == True)
+			colors[SchemeNorm][ColBg] = strdup(xval.addr);
+		if (XrmGetResource(xdb, "dmenu.color4", "*", &type, &xval) == True)
+			colors[SchemeNorm][ColFg] = strdup(xval.addr);
+		if (XrmGetResource(xdb, "dmenu.color4", "*", &type, &xval) == True)
+			colors[SchemeSel][ColBg] = strdup(xval.addr);
+		if (XrmGetResource(xdb, "dmenu.color0", "*", &type, &xval) == True)
+			colors[SchemeSel][ColFg] = strdup(xval.addr);
+
+		XrmDestroyDatabase(xdb);
+	}
+}
+
+static void
+appenditem(struct item *item, struct item **list, struct item **last)
+{
+	if (*last)
+		(*last)->right = item;
+	else
+		*list = item;
+
+	item->left = *last;
+	item->right = NULL;
+	*last = item;
+}
+
+static void
+calcoffsets(void)
+{
+	int i, n;
+
+	if (lines > 0)
+		n = lines * bh;
+	else
+		n = mw - (promptw + inputw + TEXTW("<") + TEXTW(">"));
+	/* calculate which items will begin the next page and previous page */
+	for (i = 0, next = curr; next; next = next->right)
+		if ((i += (lines > 0) ? bh : textw_clamp(next->text, n)) > n)
+			break;
+	for (i = 0, prev = curr; prev && prev->left; prev = prev->left)
+		if ((i += (lines > 0) ? bh : textw_clamp(prev->left->text, n)) > n)
+			break;
+}
+
+static void
+cleanup(void)
+{
+	size_t i;
+
+	XUngrabKeyboard(dpy, CurrentTime);
+	for (i = 0; i < SchemeLast; i++)
+		free(scheme[i]);
+	for (i = 0; items && items[i].text; ++i)
+		free(items[i].text);
+	free(items);
+	drw_free(drw);
+	XSync(dpy, False);
+	XCloseDisplay(dpy);
+}
+
+static char *
+cistrstr(const char *h, const char *n)
+{
+	size_t i;
+
+	if (!n[0])
+		return (char *)h;
+
+	for (; *h; ++h) {
+		for (i = 0; n[i] && tolower((unsigned char)n[i]) ==
+		            tolower((unsigned char)h[i]); ++i)
+			;
+		if (n[i] == '\0')
+			return (char *)h;
+	}
+	return NULL;
+}
+
+static int
+drawitem(struct item *item, int x, int y, int w)
+{
+	if (item == sel)
+		drw_setscheme(drw, scheme[SchemeSel]);
+	else if (item->out)
+		drw_setscheme(drw, scheme[SchemeOut]);
+	else
+		drw_setscheme(drw, scheme[SchemeNorm]);
+
+	return drw_text(drw, x, y, w, bh, lrpad / 2, item->text, 0);
+}
+
+static void
+drawmenu(void)
+{
+	unsigned int curpos;
+	struct item *item;
+	int x = 0, y = 0, w;
+	char *censort;
+
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	drw_rect(drw, 0, 0, mw, mh, 1, 1);
+
+	if (prompt && *prompt) {
+		drw_setscheme(drw, scheme[SchemeSel]);
+		x = drw_text(drw, x, 0, promptw, bh, lrpad / 2, prompt, 0);
+	}
+	/* draw input field */
+	w = (lines > 0 || !matches) ? mw - x : inputw;
+	drw_setscheme(drw, scheme[SchemeNorm]);
+	if (passwd) {
+		censort = ecalloc(1, sizeof(text));
+		memset(censort, '.', strlen(text));
+		drw_text(drw, x, 0, w, bh, lrpad / 2, censort, 0);
+		free(censort);
+	} else {
+		drw_text(drw, x, 0, w, bh, lrpad / 2, text, 0);
+	}
+
+	curpos = TEXTW(text) - TEXTW(&text[cursor]);
+	if ((curpos += lrpad / 2 - 1) < w) {
+		drw_setscheme(drw, scheme[SchemeNorm]);
+		drw_rect(drw, x + curpos, 2, 2, bh - 4, 1, 0);
+	}
+
+	if (lines > 0) {
+		/* draw vertical list */
+		for (item = curr; item != next; item = item->right)
+			drawitem(item, x, y += bh, mw - x);
+	} else if (matches) {
+		/* draw horizontal list */
+		x += inputw;
+		w = TEXTW("<");
+		if (curr->left) {
+			drw_setscheme(drw, scheme[SchemeNorm]);
+			drw_text(drw, x, 0, w, bh, lrpad / 2, "<", 0);
+		}
+		x += w;
+		for (item = curr; item != next; item = item->right)
+			x = drawitem(item, x, 0, textw_clamp(item->text, mw - x - TEXTW(">")));
+		if (next) {
+			w = TEXTW(">");
+			drw_setscheme(drw, scheme[SchemeNorm]);
+			drw_text(drw, mw - w, 0, w, bh, lrpad / 2, ">", 0);
+		}
+	}
+	drw_map(drw, win, 0, 0, mw, mh);
+}
+
+static void
+grabfocus(void)
+{
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 10000000  };
+	Window focuswin;
+	int i, revertwin;
+
+	for (i = 0; i < 100; ++i) {
+		XGetInputFocus(dpy, &focuswin, &revertwin);
+		if (focuswin == win)
+			return;
+		XSetInputFocus(dpy, win, RevertToParent, CurrentTime);
+		nanosleep(&ts, NULL);
+	}
+	die("cannot grab focus");
+}
+
+static void
+grabkeyboard(void)
+{
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000  };
+	int i;
+
+	if (embed)
+		return;
+	/* try to grab keyboard, we may have to wait for another process to ungrab */
+	for (i = 0; i < 1000; i++) {
+		if (XGrabKeyboard(dpy, DefaultRootWindow(dpy), True, GrabModeAsync,
+		                  GrabModeAsync, CurrentTime) == GrabSuccess)
+			return;
+		nanosleep(&ts, NULL);
+	}
+	die("cannot grab keyboard");
+}
+
+static void
+match(void)
+{
+	static char **tokv = NULL;
+	static int tokn = 0;
+
+	char buf[sizeof text], *s;
+	int i, tokc = 0;
+	size_t len, textsize;
+	struct item *item, *lprefix, *lsubstr, *prefixend, *substrend;
+
+	strcpy(buf, text);
+	/* separate input text into tokens to be matched individually */
+	for (s = strtok(buf, " "); s; tokv[tokc - 1] = s, s = strtok(NULL, " "))
+		if (++tokc > tokn && !(tokv = realloc(tokv, ++tokn * sizeof *tokv)))
+			die("cannot realloc %zu bytes:", tokn * sizeof *tokv);
+	len = tokc ? strlen(tokv[0]) : 0;
+
+	matches = lprefix = lsubstr = matchend = prefixend = substrend = NULL;
+	textsize = strlen(text) + 1;
+	for (item = items; item && item->text; item++) {
+		for (i = 0; i < tokc; i++)
+			if (!fstrstr(item->text, tokv[i]))
+				break;
+		if (i != tokc) /* not all tokens match */
+			continue;
+		/* exact matches go first, then prefixes, then substrings */
+		if (!tokc || !fstrncmp(text, item->text, textsize))
+			appenditem(item, &matches, &matchend);
+		else if (!fstrncmp(tokv[0], item->text, len))
+			appenditem(item, &lprefix, &prefixend);
+		else
+			appenditem(item, &lsubstr, &substrend);
+	}
+	if (lprefix) {
+		if (matches) {
+			matchend->right = lprefix;
+			lprefix->left = matchend;
+		} else
+			matches = lprefix;
+		matchend = prefixend;
+	}
+	if (lsubstr) {
+		if (matches) {
+			matchend->right = lsubstr;
+			lsubstr->left = matchend;
+		} else
+			matches = lsubstr;
+		matchend = substrend;
+	}
+	curr = sel = matches;
+	calcoffsets();
+}
+
+static void
+insert(const char *str, ssize_t n)
+{
+	if (strlen(text) + n > sizeof text - 1)
+		return;
+
+	static char last[BUFSIZ] = "";
+	if(reject_no_match) {
+		/* store last text value in case we need to revert it */
+		memcpy(last, text, BUFSIZ);
+	}
+
+	/* move existing text out of the way, insert new text, and update cursor */
+	memmove(&text[cursor + n], &text[cursor], sizeof text - cursor - MAX(n, 0));
+	if (n > 0)
+		memcpy(&text[cursor], str, n);
+	cursor += n;
+	match();
+
+	if(!matches && reject_no_match) {
+		/* revert to last text value if theres no match */
+		memcpy(text, last, BUFSIZ);
+		cursor -= n;
+		match();
+	}
+}
+
+static size_t
+nextrune(int inc)
+{
+	ssize_t n;
+
+	/* return location of next utf8 rune in the given direction (+1 or -1) */
+	for (n = cursor + inc; n + inc >= 0 && (text[n] & 0xc0) == 0x80; n += inc)
+		;
+	return n;
+}
+
+static void
+movewordedge(int dir)
+{
+	if (dir < 0) { /* move cursor to the start of the word*/
+		while (cursor > 0 && strchr(worddelimiters, text[nextrune(-1)]))
+			cursor = nextrune(-1);
+		while (cursor > 0 && !strchr(worddelimiters, text[nextrune(-1)]))
+			cursor = nextrune(-1);
+	} else { /* move cursor to the end of the word */
+		while (text[cursor] && strchr(worddelimiters, text[cursor]))
+			cursor = nextrune(+1);
+		while (text[cursor] && !strchr(worddelimiters, text[cursor]))
+			cursor = nextrune(+1);
+	}
+}
+
+static void
+keypress(XKeyEvent *ev)
+{
+	char buf[64];
+	int len;
+	KeySym ksym = NoSymbol;
+	Status status;
+
+	len = XmbLookupString(xic, ev, buf, sizeof buf, &ksym, &status);
+	switch (status) {
+	default: /* XLookupNone, XBufferOverflow */
+		return;
+	case XLookupChars: /* composed string from input method */
+		goto insert;
+	case XLookupKeySym:
+	case XLookupBoth: /* a KeySym and a string are returned: use keysym */
+		break;
+	}
+
+	if (ev->state & ControlMask) {
+		switch(ksym) {
+		case XK_a: ksym = XK_Home;      break;
+		case XK_b: ksym = XK_Left;      break;
+		case XK_c: ksym = XK_Escape;    break;
+		case XK_d: ksym = XK_Delete;    break;
+		case XK_e: ksym = XK_End;       break;
+		case XK_f: ksym = XK_Right;     break;
+		case XK_g: ksym = XK_Escape;    break;
+		case XK_h: ksym = XK_BackSpace; break;
+		case XK_i: ksym = XK_Tab;       break;
+		case XK_j: /* fallthrough */
+		case XK_J: /* fallthrough */
+		case XK_m: /* fallthrough */
+		case XK_M: ksym = XK_Return; ev->state &= ~ControlMask; break;
+		case XK_n: ksym = XK_Down;      break;
+		case XK_p: ksym = XK_Up;        break;
+
+		case XK_k: /* delete right */
+			text[cursor] = '\0';
+			match();
+			break;
+		case XK_u: /* delete left */
+			insert(NULL, 0 - cursor);
+			break;
+		case XK_w: /* delete word */
+			while (cursor > 0 && strchr(worddelimiters, text[nextrune(-1)]))
+				insert(NULL, nextrune(-1) - cursor);
+			while (cursor > 0 && !strchr(worddelimiters, text[nextrune(-1)]))
+				insert(NULL, nextrune(-1) - cursor);
+			break;
+		case XK_y: /* paste selection */
+		case XK_Y:
+			XConvertSelection(dpy, (ev->state & ShiftMask) ? clip : XA_PRIMARY,
+			                  utf8, utf8, win, CurrentTime);
+			return;
+		case XK_Left:
+		case XK_KP_Left:
+			movewordedge(-1);
+			goto draw;
+		case XK_Right:
+		case XK_KP_Right:
+			movewordedge(+1);
+			goto draw;
+		case XK_Return:
+		case XK_KP_Enter:
+			break;
+		case XK_bracketleft:
+			cleanup();
+			exit(1);
+		default:
+			return;
+		}
+	} else if (ev->state & Mod1Mask) {
+		switch(ksym) {
+		case XK_b:
+			movewordedge(-1);
+			goto draw;
+		case XK_f:
+			movewordedge(+1);
+			goto draw;
+		case XK_g: ksym = XK_Home;  break;
+		case XK_G: ksym = XK_End;   break;
+		case XK_h: ksym = XK_Up;    break;
+		case XK_j: ksym = XK_Next;  break;
+		case XK_k: ksym = XK_Prior; break;
+		case XK_l: ksym = XK_Down;  break;
+		default:
+			return;
+		}
+	}
+
+	switch(ksym) {
+	default:
+insert:
+		if (!iscntrl((unsigned char)*buf))
+			insert(buf, len);
+		break;
+	case XK_Delete:
+	case XK_KP_Delete:
+		if (text[cursor] == '\0')
+			return;
+		cursor = nextrune(+1);
+		/* fallthrough */
+	case XK_BackSpace:
+		if (cursor == 0)
+			return;
+		insert(NULL, nextrune(-1) - cursor);
+		break;
+	case XK_End:
+	case XK_KP_End:
+		if (text[cursor] != '\0') {
+			cursor = strlen(text);
+			break;
+		}
+		if (next) {
+			/* jump to end of list and position items in reverse */
+			curr = matchend;
+			calcoffsets();
+			curr = prev;
+			calcoffsets();
+			while (next && (curr = curr->right))
+				calcoffsets();
+		}
+		sel = matchend;
+		break;
+	case XK_Escape:
+		cleanup();
+		exit(1);
+	case XK_Home:
+	case XK_KP_Home:
+		if (sel == matches) {
+			cursor = 0;
+			break;
+		}
+		sel = curr = matches;
+		calcoffsets();
+		break;
+	case XK_Left:
+	case XK_KP_Left:
+		if (cursor > 0 && (!sel || !sel->left || lines > 0)) {
+			cursor = nextrune(-1);
+			break;
+		}
+		if (lines > 0)
+			return;
+		/* fallthrough */
+	case XK_Up:
+	case XK_KP_Up:
+		if (sel && sel->left && (sel = sel->left)->right == curr) {
+			curr = prev;
+			calcoffsets();
+		}
+		break;
+	case XK_Next:
+	case XK_KP_Next:
+		if (!next)
+			return;
+		sel = curr = next;
+		calcoffsets();
+		break;
+	case XK_Prior:
+	case XK_KP_Prior:
+		if (!prev)
+			return;
+		sel = curr = prev;
+		calcoffsets();
+		break;
+	case XK_Return:
+	case XK_KP_Enter:
+		puts((sel && !(ev->state & ShiftMask)) ? sel->text : text);
+		if (!(ev->state & ControlMask)) {
+			cleanup();
+			exit(0);
+		}
+		if (sel)
+			sel->out = 1;
+		break;
+	case XK_Right:
+	case XK_KP_Right:
+		if (text[cursor] != '\0') {
+			cursor = nextrune(+1);
+			break;
+		}
+		if (lines > 0)
+			return;
+		/* fallthrough */
+	case XK_Down:
+	case XK_KP_Down:
+		if (sel && sel->right && (sel = sel->right) == next) {
+			curr = next;
+			calcoffsets();
+		}
+		break;
+	case XK_Tab:
+		if (!sel)
+			return;
+		cursor = strnlen(sel->text, sizeof text - 1);
+		memcpy(text, sel->text, cursor);
+		text[cursor] = '\0';
+		match();
+		break;
+	}
+
+draw:
+	drawmenu();
+}
+
+static void
+buttonpress(XButtonEvent *ev)
+{
+	struct item *item;
+	int x = 0, y = 0, h = bh, w;
+
+	if (ev->window != win)
+		return;
+
+	/* right-click: exit */
+	if (ev->button == Button3)
+		exit(1);
+
+	if (prompt && *prompt)
+		x += promptw;
+
+	/* input field */
+	w = (lines > 0 || !matches) ? mw - x : inputw;
+
+	/* left-click on input: clear input,
+	 * NOTE: if there is no left-arrow the space for < is reserved so
+	 *       add that to the input width */
+	if (ev->button == Button1 &&
+	   ((lines <= 0 && ev->x >= 0 && ev->x <= x + w +
+	   ((!prev || !curr->left) ? TEXTW("<") : 0)) ||
+	   (lines > 0 && ev->y >= y && ev->y <= y + h))) {
+		insert(NULL, -cursor);
+		drawmenu();
+		return;
+	}
+	/* middle-mouse click: paste selection */
+	if (ev->button == Button2) {
+		XConvertSelection(dpy, (ev->state & ShiftMask) ? clip : XA_PRIMARY,
+		                  utf8, utf8, win, CurrentTime);
+		drawmenu();
+		return;
+	}
+	/* scroll up */
+	if (ev->button == Button4 && prev) {
+		sel = curr = prev;
+		calcoffsets();
+		drawmenu();
+		return;
+	}
+	/* scroll down */
+	if (ev->button == Button5 && next) {
+		sel = curr = next;
+		calcoffsets();
+		drawmenu();
+		return;
+	}
+	if (ev->button != Button1)
+		return;
+	if (ev->state & ~ControlMask)
+		return;
+	if (lines > 0) {
+		/* vertical list: (ctrl)left-click on item */
+		w = mw - x;
+		for (item = curr; item != next; item = item->right) {
+			y += h;
+			if (ev->y >= y && ev->y <= (y + h)) {
+				puts(item->text);
+				if (!(ev->state & ControlMask))
+					exit(0);
+				sel = item;
+				if (sel) {
+					sel->out = 1;
+					drawmenu();
+				}
+				return;
+			}
+		}
+	} else if (matches) {
+		/* left-click on left arrow */
+		x += inputw;
+		w = TEXTW("<");
+		if (prev && curr->left) {
+			if (ev->x >= x && ev->x <= x + w) {
+				sel = curr = prev;
+				calcoffsets();
+				drawmenu();
+				return;
+			}
+		}
+		/* horizontal list: (ctrl)left-click on item */
+		for (item = curr; item != next; item = item->right) {
+			x += w;
+			w = textw_clamp(item->text, mw - x - TEXTW(">"));
+			if (ev->x >= x && ev->x <= x + w) {
+				puts(item->text);
+				if (!(ev->state & ControlMask))
+					exit(0);
+				sel = item;
+				if (sel) {
+					sel->out = 1;
+					drawmenu();
+				}
+				return;
+			}
+		}
+		/* left-click on right arrow */
+		w = TEXTW(">");
+		x = mw - w;
+		if (next && ev->x >= x && ev->x <= x + w) {
+			sel = curr = next;
+			calcoffsets();
+			drawmenu();
+			return;
+		}
+	}
+}
+
+static void
+paste(void)
+{
+	char *p, *q;
+	int di;
+	unsigned long dl;
+	Atom da;
+
+	/* we have been given the current selection, now insert it into input */
+	if (XGetWindowProperty(dpy, win, utf8, 0, (sizeof text / 4) + 1, False,
+	                   utf8, &da, &di, &dl, &dl, (unsigned char **)&p)
+	    == Success && p) {
+		insert(p, (q = strchr(p, '\n')) ? q - p : (ssize_t)strlen(p));
+		XFree(p);
+	}
+	drawmenu();
+}
+
+static void
+readstdin(void)
+{
+	char *line = NULL;
+	size_t i, itemsiz = 0, linesiz = 0;
+	ssize_t len;
+
+	if (passwd) {
+		inputw = lines = 0;
+		return;
+	}
+
+	/* read each line from stdin and add it to the item list */
+	for (i = 0; (len = getline(&line, &linesiz, stdin)) != -1; i++) {
+		if (i + 1 >= itemsiz)
+			if (!(items = realloc(items, (itemsiz += 256) * sizeof(*items))))
+				die("cannot realloc %zu bytes:", itemsiz * sizeof(*items));
+		if (line[len - 1] == '\n')
+			line[len - 1] = '\0';
+		if (!(items[i].text = strdup(line)))
+			die("strdup:");
+
+		items[i].out = 0;
+	}
+	free(line);
+	if (items)
+		items[i].text = NULL;
+	lines = MIN(lines, i);
+}
+
+static void
+run(void)
+{
+	XEvent ev;
+
+	while (!XNextEvent(dpy, &ev)) {
+		if (XFilterEvent(&ev, win))
+			continue;
+		switch(ev.type) {
+		case ButtonPress:
+			buttonpress(&ev.xbutton);
+			break;
+		case DestroyNotify:
+			if (ev.xdestroywindow.window != win)
+				break;
+			cleanup();
+			exit(1);
+		case Expose:
+			if (ev.xexpose.count == 0)
+				drw_map(drw, win, 0, 0, mw, mh);
+			break;
+		case FocusIn:
+			/* regrab focus from parent window */
+			if (ev.xfocus.window != win)
+				grabfocus();
+			break;
+		case KeyPress:
+			keypress(&ev.xkey);
+			break;
+		case SelectionNotify:
+			if (ev.xselection.property == utf8)
+				paste();
+			break;
+		case VisibilityNotify:
+			if (ev.xvisibility.state != VisibilityUnobscured)
+				XRaiseWindow(dpy, win);
+			break;
+		}
+	}
+}
+
+static void
+setup(void)
+{
+	int x, y, i, j;
+	unsigned int du;
+	XSetWindowAttributes swa;
+	XIM xim;
+	Window w, dw, *dws;
+	XWindowAttributes wa;
+	XClassHint ch = {"dmenu", "dmenu"};
+#ifdef XINERAMA
+	XineramaScreenInfo *info;
+	Window pw;
+	int a, di, n, area = 0;
+#endif
+	/* init appearance */
+	for (j = 0; j < SchemeLast; j++)
+		scheme[j] = drw_scm_create(drw, colors[j], alphas[j], 2);
+
+	clip = XInternAtom(dpy, "CLIPBOARD",   False);
+	utf8 = XInternAtom(dpy, "UTF8_STRING", False);
+
+	/* calculate menu geometry */
+	bh = drw->fonts->h + 2;
+	lines = MAX(lines, 0);
+	mh = (lines + 1) * bh;
+#ifdef XINERAMA
+	i = 0;
+	if (parentwin == root && (info = XineramaQueryScreens(dpy, &n))) {
+		XGetInputFocus(dpy, &w, &di);
+		if (mon >= 0 && mon < n)
+			i = mon;
+		else if (w != root && w != PointerRoot && w != None) {
+			/* find top-level window containing current input focus */
+			do {
+				if (XQueryTree(dpy, (pw = w), &dw, &w, &dws, &du) && dws)
+					XFree(dws);
+			} while (w != root && w != pw);
+			/* find xinerama screen with which the window intersects most */
+			if (XGetWindowAttributes(dpy, pw, &wa))
+				for (j = 0; j < n; j++)
+					if ((a = INTERSECT(wa.x, wa.y, wa.width, wa.height, info[j])) > area) {
+						area = a;
+						i = j;
+					}
+		}
+		/* no focused window is on screen, so use pointer location instead */
+		if (mon < 0 && !area && XQueryPointer(dpy, root, &dw, &dw, &x, &y, &di, &di, &du))
+			for (i = 0; i < n; i++)
+				if (INTERSECT(x, y, 1, 1, info[i]) != 0)
+					break;
+
+		x = info[i].x_org;
+		y = info[i].y_org + (topbar ? 0 : info[i].height - mh);
+		mw = info[i].width;
+		XFree(info);
+	} else
+#endif
+	{
+		if (!XGetWindowAttributes(dpy, parentwin, &wa))
+			die("could not get embedding window attributes: 0x%lx",
+			    parentwin);
+		x = 0;
+		y = topbar ? 0 : wa.height - mh;
+		mw = wa.width;
+	}
+	promptw = (prompt && *prompt) ? TEXTW(prompt) - lrpad / 4 : 0;
+	inputw = mw / 3; /* input width: ~33% of monitor width */
+	match();
+
+	/* create menu window */
+	swa.override_redirect = True;
+	swa.background_pixel = scheme[SchemeNorm][ColBg].pixel;
+	swa.border_pixel = 0;
+	swa.colormap = cmap;
+	swa.event_mask = ExposureMask | KeyPressMask | VisibilityChangeMask | ButtonPressMask;
+	win = XCreateWindow(dpy, parentwin, x, y, mw, mh, 0,
+	                    depth, InputOutput, visual,
+	                    CWOverrideRedirect | CWBackPixel | CWColormap | CWEventMask | CWBorderPixel, &swa);
+	XSetClassHint(dpy, win, &ch);
+
+	/* input methods */
+	if ((xim = XOpenIM(dpy, NULL, NULL, NULL)) == NULL)
+		die("XOpenIM failed: could not open input device");
+
+	xic = XCreateIC(xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+	                XNClientWindow, win, XNFocusWindow, win, NULL);
+
+	XMapRaised(dpy, win);
+	if (embed) {
+		XReparentWindow(dpy, win, parentwin, x, y);
+		XSelectInput(dpy, parentwin, FocusChangeMask | SubstructureNotifyMask);
+		if (XQueryTree(dpy, parentwin, &dw, &w, &dws, &du) && dws) {
+			for (i = 0; i < du && dws[i] != win; ++i)
+				XSelectInput(dpy, dws[i], FocusChangeMask);
+			XFree(dws);
+		}
+		grabfocus();
+	}
+	drw_resize(drw, mw, mh);
+	drawmenu();
+}
+
+static void
+usage(void)
+{
+	die("usage: dmenu [-bfiPrv] [-l lines] [-p prompt] [-fn font] [-m monitor]\n"
+	    "             [-nb color] [-nf color] [-sb color] [-sf color] [-w windowid]");
+}
+
+int
+main(int argc, char *argv[])
+{
+	XWindowAttributes wa;
+	int i, fast = 0;
+
+	for (i = 1; i < argc; i++)
+		/* these options take no arguments */
+		if (!strcmp(argv[i], "-v")) {      /* prints version information */
+			puts("dmenu-"VERSION);
+			exit(0);
+		} else if (!strcmp(argv[i], "-b")) /* appears at the bottom of the screen */
+			topbar = 0;
+		else if (!strcmp(argv[i], "-f"))   /* grabs keyboard before reading stdin */
+			fast = 1;
+		else if (!strcmp(argv[i], "-i")) { /* case-insensitive item matching */
+			fstrncmp = strncasecmp;
+			fstrstr = cistrstr;
+		} else if (!strcmp(argv[i], "-P"))   /* password mode */
+			passwd = 1;
+		else if (!strcmp(argv[i], "-r")) /* reject no match */
+			reject_no_match = 1;
+		else if (i + 1 == argc)
+			usage();
+		/* these options take one argument */
+		else if (!strcmp(argv[i], "-l"))   /* number of lines in vertical list */
+			lines = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-m"))
+			mon = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-p"))   /* adds prompt to left of input field */
+			prompt = argv[++i];
+		else if (!strcmp(argv[i], "-fn"))  /* font or font set */
+			fonts[0] = argv[++i];
+		else if (!strcmp(argv[i], "-nb"))  /* normal background color */
+			colors[SchemeNorm][ColBg] = argv[++i];
+		else if (!strcmp(argv[i], "-nf"))  /* normal foreground color */
+			colors[SchemeNorm][ColFg] = argv[++i];
+		else if (!strcmp(argv[i], "-sb"))  /* selected background color */
+			colors[SchemeSel][ColBg] = argv[++i];
+		else if (!strcmp(argv[i], "-sf"))  /* selected foreground color */
+			colors[SchemeSel][ColFg] = argv[++i];
+		else if (!strcmp(argv[i], "-w"))   /* embedding window id */
+			embed = argv[++i];
+		else
+			usage();
+
+	if (!setlocale(LC_CTYPE, "") || !XSupportsLocale())
+		fputs("warning: no locale support\n", stderr);
+	if (!(dpy = XOpenDisplay(NULL)))
+		die("cannot open display");
+	screen = DefaultScreen(dpy);
+	root = RootWindow(dpy, screen);
+	if (!embed || !(parentwin = strtol(embed, NULL, 0)))
+		parentwin = root;
+	if (!XGetWindowAttributes(dpy, parentwin, &wa))
+		die("could not get embedding window attributes: 0x%lx",
+		    parentwin);
+	xinitvisual();
+	drw = drw_create(dpy, screen, root, wa.width, wa.height, visual, depth, cmap);
+	read_Xresources();
+	if (!drw_fontset_create(drw, fonts, sizeof(fonts)/sizeof(fonts[0])))
+		die("no fonts could be loaded.");
+	lrpad = drw->fonts->h;
+
+#ifdef __OpenBSD__
+	if (pledge("stdio rpath", NULL) == -1)
+		die("pledge");
+#endif
+
+	if (fast && !isatty(0)) {
+		grabkeyboard();
+		readstdin();
+	} else {
+		readstdin();
+		grabkeyboard();
+	}
+	setup();
+	run();
+
+	return 1; /* unreachable */
+}
+
+
+
+
+=== ./dmenu.1 ===
+.TH DMENU 1 dmenu\-VERSION
+.SH NAME
+dmenu \- dynamic menu
+.SH SYNOPSIS
+.B dmenu
+.RB [ \-bfivPr ]
+.RB [ \-l
+.IR lines ]
+.RB [ \-m
+.IR monitor ]
+.RB [ \-p
+.IR prompt ]
+.RB [ \-fn
+.IR font ]
+.RB [ \-nb
+.IR color ]
+.RB [ \-nf
+.IR color ]
+.RB [ \-sb
+.IR color ]
+.RB [ \-sf
+.IR color ]
+.RB [ \-w
+.IR windowid ]
+.P
+.BR dmenu_run " ..."
+.SH DESCRIPTION
+.B dmenu
+is a dynamic menu for X, which reads a list of newline\-separated items from
+stdin.  When the user selects an item and presses Return, their choice is printed
+to stdout and dmenu terminates.  Entering text will narrow the items to those
+matching the tokens in the input.
+.P
+.B dmenu_run
+is a script used by
+.IR dwm (1)
+which lists programs in the user's $PATH and runs the result in their $SHELL.
+.SH OPTIONS
+.TP
+.B \-b
+dmenu appears at the bottom of the screen.
+.TP
+.B \-f
+dmenu grabs the keyboard before reading stdin if not reading from a tty. This
+is faster, but will lock up X until stdin reaches end\-of\-file.
+.TP
+.B \-i
+dmenu matches menu items case insensitively.
+.TP
+.B \-P
+dmenu will not directly display the keyboard input, but instead replace it with dots. All data from stdin will be ignored.
+.TP
+.B \-r
+dmenu will reject any input which would result in no matching option left.
+.TP
+.BI \-l " lines"
+dmenu lists items vertically, with the given number of lines.
+.TP
+.BI \-m " monitor"
+dmenu is displayed on the monitor number supplied. Monitor numbers are starting
+from 0.
+.TP
+.BI \-p " prompt"
+defines the prompt to be displayed to the left of the input field.
+.TP
+.BI \-fn " font"
+defines the font or font set used.
+.TP
+.BI \-nb " color"
+defines the normal background color.
+.IR #RGB ,
+.IR #RRGGBB ,
+and X color names are supported.
+.TP
+.BI \-nf " color"
+defines the normal foreground color.
+.TP
+.BI \-sb " color"
+defines the selected background color.
+.TP
+.BI \-sf " color"
+defines the selected foreground color.
+.TP
+.B \-v
+prints version information to stdout, then exits.
+.TP
+.BI \-w " windowid"
+embed into windowid.
+.SH USAGE
+dmenu is completely controlled by the keyboard.  Items are selected using the
+arrow keys, page up, page down, home, and end.
+.TP
+.B Tab
+Copy the selected item to the input field.
+.TP
+.B Return
+Confirm selection.  Prints the selected item to stdout and exits, returning
+success.
+.TP
+.B Ctrl-Return
+Confirm selection.  Prints the selected item to stdout and continues.
+.TP
+.B Shift\-Return
+Confirm input.  Prints the input text to stdout and exits, returning success.
+.TP
+.B Escape
+Exit without selecting an item, returning failure.
+.TP
+.B Ctrl-Left
+Move cursor to the start of the current word
+.TP
+.B Ctrl-Right
+Move cursor to the end of the current word
+.TP
+.B C\-a
+Home
+.TP
+.B C\-b
+Left
+.TP
+.B C\-c
+Escape
+.TP
+.B C\-d
+Delete
+.TP
+.B C\-e
+End
+.TP
+.B C\-f
+Right
+.TP
+.B C\-g
+Escape
+.TP
+.B C\-h
+Backspace
+.TP
+.B C\-i
+Tab
+.TP
+.B C\-j
+Return
+.TP
+.B C\-J
+Shift-Return
+.TP
+.B C\-k
+Delete line right
+.TP
+.B C\-m
+Return
+.TP
+.B C\-M
+Shift-Return
+.TP
+.B C\-n
+Down
+.TP
+.B C\-p
+Up
+.TP
+.B C\-u
+Delete line left
+.TP
+.B C\-w
+Delete word left
+.TP
+.B C\-y
+Paste from primary X selection
+.TP
+.B C\-Y
+Paste from X clipboard
+.TP
+.B M\-b
+Move cursor to the start of the current word
+.TP
+.B M\-f
+Move cursor to the end of the current word
+.TP
+.B M\-g
+Home
+.TP
+.B M\-G
+End
+.TP
+.B M\-h
+Up
+.TP
+.B M\-j
+Page down
+.TP
+.B M\-k
+Page up
+.TP
+.B M\-l
+Down
+.SH SEE ALSO
+.IR dwm (1),
+.IR stest (1)
+
+
+
+=== ./stest.o ===
+ELF          >                    x          @     @   PH‹=    H5    1ÀH‹    è    ¿   è    USH‰ûHì8  dH‹,%(   H‰¬$(  H‰õHt$è    …Àt1ÀéÆ  ƒ=     u€} .têƒ=     t‹D$ % ğ  = `  uÑƒ=     t‹D$ % ğ  =    u¸ƒ=     t‹D$ % ğ  = @  uŸƒ=     uƒ=     t)ë1öH‰ßè    …Àtçéxÿÿÿ‹D$ % ğ  = €  …dÿÿÿƒ=     töD$!„Pÿÿÿƒ=     uƒ=     tEë1H´$˜   H‰ßè    …À…$ÿÿÿ‹„$°   % ğ  =    …ÿÿÿëÄH‹    H9D$`ùşÿÿƒ=     tH‹    H9D$`Şşÿÿƒ=     t‹D$ % ğ  =   …Áşÿÿƒ=     uƒ=     t$ë¾   H‰ßè    …Àtäé—şÿÿHƒ|$8 ‹şÿÿƒ=     töD$!„wşÿÿƒ=     u%ƒ=     ¸   t-¾   H‰ßè    …À”À¶Àë¾   H‰ßè    …ÀtÊé3şÿÿ9    t"ƒ=     t1ÿè    Ç       H‰ïè    H‹„$(  dH+%(   tè    HÄ8  []Ã  usage: %s [-abcdefghlpqrsuvwx] [-n file] [-o file] [file...]
+ abcdefghlpqrsuvwx %s/%s AWAVAUL-    ATDgÿUHnSHì(  dH‹%(   H‰„$  1À1ÀH‰D$H‰D$H‹H‰    H‹} H…ÿ„  €?-…ù   ŠG„À„î   <-u€ uHƒÅAÿÌéØ   HÿÇI‰ï1ÀH‰} Š„Ò•Áƒğ„Á„®   I9ï…¥   D¾òAF’ƒøwc€ uI‹_H…Ûuè    H_ëAÿÌIƒÇH5    €únuH5    H‰ßAƒîaè    Mcö…À”À¶ÀC‰Dµ u¸   ë0H‰ßè    ëïD‰öH=    è    H…Àt˜Aƒîa1ÀMcöCÇDµ    I‹HyI‰?é@ÿÿÿAÿÌIoéñşÿÿE…äutH‹    H|$Ht$è    H‹|$H…À~€|ÿ
+uÆDÿ H‹|$H‰şè    ëÅè    é   H‹} è    I‰ÅH…ÀtbL‰ïè    H…ÀuL‰ïè    HƒÅAÿÌtRƒ=     t;ëÆHXH‹M 1À¾   I‰ØH    H|$è    =ÿ  w­H‰ŞH|$è    ëH‹} H‰şè    ë¥1Àƒ=     ”ÀH‹”$  dH+%(   tè    HÄ(  []A\A]A^A_Ã GCC: (GNU) 15.2.1 20250813                GNU  À           À                 zR x            '    A(   0       G   A†AƒJĞ8AA  L   \       Y   BBB I(ŒE0†E8ƒGà .8A0A(B BBB                                  ñÿ                                                            	             '            '       G           `      h                                À              !     È                                   '                      ,      >               1      P               6                      =                    C                      K                      X                      P                      W                      ]                      b                      s             Y      x                                            †                      Œ                      ”                      ™                      ¡                      ©                      ²                       stest.c usage test flag new old match .LC0 .LC1 .LC2 stderr argv0 fprintf exit access lstat puts __stack_chk_fail main perror strchr stdin getline free opendir readdir closedir snprintf                   üÿÿÿÿÿÿÿ             üÿÿÿÿÿÿÿ             üÿÿÿÿÿÿÿ             üÿÿÿÿÿÿÿ#             üÿÿÿÿÿÿÿM             üÿÿÿÿÿÿÿ^             [      m             _      †             c      Ÿ             g      ¸             k      Á             o      Ğ             üÿÿÿÿÿÿÿó             s                  w                        %            üÿÿÿÿÿÿÿM            t       ^            “      h                  y            —      –            Ÿ      Ÿ            £      ±            üÿÿÿÿÿÿÿÌ            «      à            ³      é            ·      ş            üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿ$            °      ,            ›      6            üÿÿÿÿÿÿÿ<            À      H            üÿÿÿÿÿÿÿ`            üÿÿÿÿÿÿÿ	             \      E             üÿÿÿÿÿÿÿÄ             üÿÿÿÿÿÿÿØ             ¼       ä                    ğ             üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿ"            üÿÿÿÿÿÿÿ`            üÿÿÿÿÿÿÿo            üÿÿÿÿÿÿÿ’            #       ™            üÿÿÿÿÿÿÿ§            üÿÿÿÿÿÿÿ·            üÿÿÿÿÿÿÿÄ            üÿÿÿÿÿÿÿÓ            ‡      ñ            üÿÿÿÿÿÿÿû             üÿÿÿÿÿÿÿ            #                   #       '            Ã      C            üÿÿÿÿÿÿÿ                      4             '       `          
+            .symtab .strtab .shstrtab .rela.text .data .bss .rodata.str1.1 .rela.text.startup .comment .note.GNU-stack .note.gnu.property .rela.eh_frame                                                                                         @       n                                   @               0
+      H                          &                     ®                                     ,                     °      Ì                              1      2               °      V                             E                           Y                             @      @               x      (                          S      0               _                                   \                      {                                     l                     €      0                              „                     °      ¨                                    @                      H                                                 X                                	                      p	      »                                                    è                                    
+
+
+=== ./util.o ===
+ELF          >                    à          @     @   USH‰ûHìØ   H‰t$(H‰T$0H‰L$8L‰D$@L‰L$H„Àt7)D$P)L$`)T$p)œ$€   )¤$   )¬$    )´$°   )¼$À   dH‹%(   H‰D$1Àè    H‹=    H‰âH‰Ş‹(H„$ğ   Ç$   H‰D$HD$ ÇD$0   H‰D$è    €; t.H‰ßè    €|ÿ:u‰ïè    H‹=    H5    H‰Â1Àè    H‹5    ¿
+   è    ¿   è    Qè    H…ÀuH=    è    ZÃ %s calloc:  GCC: (GNU) 15.2.1 20250813             GNU  À           À   	              zR x            ı    A†AƒJğ    <           AW                             ñÿ                                                                                              ı                             '                      .                      7                      >                      /                      G                      M                      R     ı              S                       util.c .LC0 .LC1 die __errno_location stderr vfprintf strlen strerror fputc exit ecalloc       q             üÿÿÿÿÿÿÿx             üÿÿÿÿÿÿÿ«             üÿÿÿÿÿÿÿ¸          	   üÿÿÿÿÿÿÿÆ          
+   üÿÿÿÿÿÿÿÍ             üÿÿÿÿÿÿÿÔ             üÿÿÿÿÿÿÿŞ             üÿÿÿÿÿÿÿå             üÿÿÿÿÿÿÿï             üÿÿÿÿÿÿÿù             üÿÿÿÿÿÿÿÿ             üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿ                      @             ı        .symtab .strtab .shstrtab .rela.text .data .bss .rodata.str1.1 .comment .note.GNU-stack .note.gnu.property .rela.eh_frame                                                                                            @                                          @               à      P                          &                     V                                     ,                     V                                     1      2               V                                   @      0               b                                   I                      ~                                     Y                     €      0                              q                     °      P                              l      @               0      0          	                                              €                          	                      €      Z                                                    `      {                              
+
+
+=== ./drw.h ===
+/* See LICENSE file for copyright and license details. */
+
+typedef struct {
+	Cursor cursor;
+} Cur;
+
+typedef struct Fnt {
+	Display *dpy;
+	unsigned int h;
+	XftFont *xfont;
+	FcPattern *pattern;
+	struct Fnt *next;
+} Fnt;
+
+enum { ColFg, ColBg }; /* Clr scheme index */
+typedef XftColor Clr;
+
+typedef struct {
+	unsigned int w, h;
+	Display *dpy;
+	int screen;
+	Window root;
+	Visual *visual;
+	unsigned int depth;
+	Colormap cmap;
+	Drawable drawable;
+	GC gc;
+	Clr *scheme;
+	Fnt *fonts;
+} Drw;
+
+/* Drawable abstraction */
+Drw *drw_create(Display *dpy, int screen, Window win, unsigned int w, unsigned int h, Visual *visual, unsigned int depth, Colormap cmap);
+void drw_resize(Drw *drw, unsigned int w, unsigned int h);
+void drw_free(Drw *drw);
+
+/* Fnt abstraction */
+Fnt *drw_fontset_create(Drw* drw, const char *fonts[], size_t fontcount);
+void drw_fontset_free(Fnt* set);
+unsigned int drw_fontset_getwidth(Drw *drw, const char *text);
+unsigned int drw_fontset_getwidth_clamp(Drw *drw, const char *text, unsigned int n);
+void drw_font_getexts(Fnt *font, const char *text, unsigned int len, unsigned int *w, unsigned int *h);
+
+/* Colorscheme abstraction */
+void drw_clr_create(Drw *drw, Clr *dest, const char *clrname);
+Clr *drw_scm_create(Drw *drw, const char *clrnames[], const unsigned int *alphas, size_t clrcount);
+
+/* Cursor abstraction */
+Cur *drw_cur_create(Drw *drw, int shape);
+void drw_cur_free(Drw *drw, Cur *cursor);
+
+/* Drawing context manipulation */
+void drw_setfontset(Drw *drw, Fnt *set);
+void drw_setscheme(Drw *drw, Clr *scm);
+
+/* Drawing functions */
+void drw_rect(Drw *drw, int x, int y, unsigned int w, unsigned int h, int filled, int invert);
+int drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lpad, const char *text, int invert);
+
+/* Map functions */
+void drw_map(Drw *drw, Window win, int x, int y, unsigned int w, unsigned int h);
+
+
+
+
+=== ./dmenu_path ===
+#!/bin/sh
+
+cachedir="${XDG_CACHE_HOME:-"$HOME/.cache"}"
+cache="$cachedir/dmenu_run"
+
+[ ! -e "$cachedir" ] && mkdir -p "$cachedir"
+
+IFS=:
+if stest -dqr -n "$cache" $PATH; then
+	stest -flx $PATH | sort -u | tee "$cache"
+else
+	cat "$cache"
+fi
+
+
+
+=== ./config.h ===
+ /* See LICENSE file for copyright and license details. */
+/* Default settings; can be overriden by command line. */
+
+static int fuzzy = 1; /* -F option; if 0, dmenu doesn't use fuzzy matching     */
+
+#define OPAQUE 0xffU
+#define bgalpha 0xe0U
+#define fgalpha OPAQUE
+
+static int topbar = 1;                      /* -b  option; if 0, dmenu appears at bottom     */
+/* -fn option overrides fonts[0]; default X11 font or font set */
+static const char *fonts[] = {
+	"monospace:size=10",
+	"NotoColorEmoji:pixelsize=8:antialias=true:autohint=true"
+};
+static const char *prompt      = NULL;      /* -p  option; prompt to the left of input field */
+static const char *colors[SchemeLast][2] = {
+	/*     fg         bg       */
+	[SchemeNorm] = { "#bbbbbb", "#222222" },
+	[SchemeSel] = { "#eeeeee", "#005577" },
+	[SchemeOut] = { "#000000", "#00ffff" },
+};
+static const unsigned int alphas[SchemeLast][2] = {
+	/*		fgalpha		bgalphga	*/
+	[SchemeNorm] = { fgalpha, bgalpha },
+	[SchemeSel] = { fgalpha, bgalpha },
+	[SchemeOut] = { fgalpha, bgalpha },
+};
+
+/* -l option; if nonzero, dmenu uses vertical list with given number of lines */
+static unsigned int lines      = 0;
+
+/*
+ * Characters not considered part of a word while deleting words
+ * for example: " /?\"&[]"
+ */
+static const char worddelimiters[] = " ";
+
+
+
+
+=== ./Makefile ===
+# dmenu - dynamic menu
+# See LICENSE file for copyright and license details.
+
+include config.mk
+
+SRC = drw.c dmenu.c stest.c util.c
+OBJ = $(SRC:.c=.o)
+
+all: dmenu stest
+
+.c.o:
+	$(CC) -c $(CFLAGS) $<
+
+config.h:
+	cp config.def.h $@
+
+$(OBJ): arg.h config.h config.mk drw.h
+
+dmenu: dmenu.o drw.o util.o
+	$(CC) -o $@ dmenu.o drw.o util.o $(LDFLAGS)
+
+stest: stest.o
+	$(CC) -o $@ stest.o $(LDFLAGS)
+
+clean:
+	rm -f dmenu stest $(OBJ) dmenu-$(VERSION).tar.gz
+
+dist: clean
+	mkdir -p dmenu-$(VERSION)
+	cp LICENSE Makefile README arg.h config.def.h config.mk dmenu.1\
+		drw.h util.h dmenu_path dmenu_run stest.1 $(SRC)\
+		dmenu-$(VERSION)
+	tar -cf dmenu-$(VERSION).tar dmenu-$(VERSION)
+	gzip dmenu-$(VERSION).tar
+	rm -rf dmenu-$(VERSION)
+
+install: all
+	mkdir -p $(DESTDIR)$(PREFIX)/bin
+	cp -f dmenu dmenu_path dmenu_run stest $(DESTDIR)$(PREFIX)/bin
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/dmenu
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/dmenu_path
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/dmenu_run
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/stest
+	mkdir -p $(DESTDIR)$(MANPREFIX)/man1
+	sed "s/VERSION/$(VERSION)/g" < dmenu.1 > $(DESTDIR)$(MANPREFIX)/man1/dmenu.1
+	sed "s/VERSION/$(VERSION)/g" < stest.1 > $(DESTDIR)$(MANPREFIX)/man1/stest.1
+	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/dmenu.1
+	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/stest.1
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/dmenu\
+		$(DESTDIR)$(PREFIX)/bin/dmenu_path\
+		$(DESTDIR)$(PREFIX)/bin/dmenu_run\
+		$(DESTDIR)$(PREFIX)/bin/stest\
+		$(DESTDIR)$(MANPREFIX)/man1/dmenu.1\
+		$(DESTDIR)$(MANPREFIX)/man1/stest.1
+
+.PHONY: all clean dist install uninstall
+
+
+
+=== ./README ===
+dmenu - dynamic menu
+====================
+dmenu is an efficient dynamic menu for X.
+
+
+Requirements
+------------
+In order to build dmenu you need the Xlib header files.
+
+
+Installation
+------------
+Edit config.mk to match your local setup (dmenu is installed into
+the /usr/local namespace by default).
+
+Afterwards enter the following command to build and install dmenu
+(if necessary as root):
+
+    make clean install
+
+
+Running dmenu
+-------------
+See the man page for details.
+
+
+
+=== ./dmenu_run ===
+#!/bin/sh
+dmenu_path | dmenu "$@" | ${SHELL:-"/bin/sh"} &
+
+
+
+=== ./config.mk ===
+# dmenu version
+VERSION = 5.4
+
+# paths
+PREFIX = /usr/local
+MANPREFIX = $(PREFIX)/share/man
+
+X11INC = /usr/X11R6/include
+X11LIB = /usr/X11R6/lib
+
+# Xinerama, comment if you don't want it
+XINERAMALIBS  = -lXinerama
+XINERAMAFLAGS = -DXINERAMA
+
+# freetype
+FREETYPELIBS = -lfontconfig -lXft
+FREETYPEINC = /usr/include/freetype2
+# OpenBSD (uncomment)
+#FREETYPEINC = $(X11INC)/freetype2
+#MANPREFIX = ${PREFIX}/man
+
+# includes and libs
+INCS = -I$(X11INC) -I$(FREETYPEINC)
+LIBS = -L$(X11LIB) -lX11 $(XINERAMALIBS) $(FREETYPELIBS) -lXrender
+
+# flags
+CPPFLAGS = -D_DEFAULT_SOURCE -D_BSD_SOURCE -D_XOPEN_SOURCE=700 -D_POSIX_C_SOURCE=200809L -DVERSION=\"$(VERSION)\" $(XINERAMAFLAGS)
+CFLAGS   = -std=c99 -pedantic -Wall -Os $(INCS) $(CPPFLAGS)
+LDFLAGS  = $(LIBS)
+
+# compiler and linker
+CC = cc
+
+
+
+=== ./arg.h ===
+/*
+ * Copy me if you can.
+ * by 20h
+ */
+
+#ifndef ARG_H__
+#define ARG_H__
+
+extern char *argv0;
+
+/* use main(int argc, char *argv[]) */
+#define ARGBEGIN	for (argv0 = *argv, argv++, argc--;\
+					argv[0] && argv[0][0] == '-'\
+					&& argv[0][1];\
+					argc--, argv++) {\
+				char argc_;\
+				char **argv_;\
+				int brk_;\
+				if (argv[0][1] == '-' && argv[0][2] == '\0') {\
+					argv++;\
+					argc--;\
+					break;\
+				}\
+				for (brk_ = 0, argv[0]++, argv_ = argv;\
+						argv[0][0] && !brk_;\
+						argv[0]++) {\
+					if (argv_ != argv)\
+						break;\
+					argc_ = argv[0][0];\
+					switch (argc_)
+
+#define ARGEND			}\
+			}
+
+#define ARGC()		argc_
+
+#define EARGF(x)	((argv[0][1] == '\0' && argv[1] == NULL)?\
+				((x), abort(), (char *)0) :\
+				(brk_ = 1, (argv[0][1] != '\0')?\
+					(&argv[0][1]) :\
+					(argc--, argv++, argv[0])))
+
+#define ARGF()		((argv[0][1] == '\0' && argv[1] == NULL)?\
+				(char *)0 :\
+				(brk_ = 1, (argv[0][1] != '\0')?\
+					(&argv[0][1]) :\
+					(argc--, argv++, argv[0])))
+
+#endif
+
+
+
+=== ./dmenu.o ===
+ELF          >                    Ø          @     @   H‹    HcÿH    HúHĞH‰ÖHúx¾HøáÀ   ù€   täH‰ğÃAW1ÿAVAUATUSHƒì8dH‹%(   H‰D$(1Àƒ=     H‰|$H‰|$ t1ö‰5    ‰5    éó   1í1ÛH‹    H|$Ht$ è    L‹%    I‰ÅHƒøÿ„–   LsI9îr8HÅ   L‰çH‰îHÁæH‰t$è    H‹t$H…ÀH‰    uH=    è    H‹D$B€|(ÿ
+uBÆD(ÿ L‹%    H‹|$HÁãè    IÜI‰$H…ÀuH=    è    H‹    1É‰LL‰óé@ÿÿÿH‹|$è    M…ätH‰Ø1ÒHÁàI‰‹    H9ØHGÃ‰    H‹D$(dH+%(   tè    HƒÄ8[]A\A]A^A_ÃUSHƒì(dH‹%(   H‰D$1À1ÀHƒ=     HÇD$@B H‰D$u_»è  Hl$H‹=    E1ÉA¸   ¹   º   Hc‡à   HÁàH‡è   H‹pè    …Àt1öH‰ïè    ÿËu¹H=    1Àè    H‹D$dH+%(   tè    HƒÄ([]ÃS‰ò‰óH‰şH‹=    è        9ØGÃ[ÃAUATUSR‹    …Ût	¯    ëSH‹=    H5    ‹    ‹-    -    è    H‹=    H5    D‹-    A‰Äè    D-    D)ë)ëD)ã)ÃH‹    1íH‰    H…Àt!ƒ=     uH‹8‰ŞèJÿÿÿë‹    Å9ë}H‹    1íë:H‹    H‹@ë»H‹@H…Àt:ƒ=     u)H‹8‰ŞèÿÿÿÅ9ë|!H‹    H‹@H‰    H…ÀuÇë‹    ëÙX[]A\A]ÃUS»d   Hƒì8dH‹%(   H‰D$(1À1ÀHl$HÇD$ €–˜ H‰D$H‹=    Ht$H‰êè    H‹5    H9t$t1H‹=    1Éº   è    1öH|$è    ÿËu»H=    1Àè    H‹D$(dH+%(   tè    HƒÄ8[]ÃAUA‰ÍATA‰ÔU‰õSH‰ûPH9    H‹=    u	H‹5    ëƒ{ t	H‹5    ëH‹5    è    ‹    j ‰î¹   ÿ3D‹    ™H‹=    ÷ùD‰éD‰âA‰Áè    HƒÄ[]A\A]ÃAUATUS1ÛQH‹5    H‹=    è    D‹    1ÒH‹=    V‹    A¹   1öjè    H‹    _AXH…ÀtR€8 tMH‹5    H‹=    è    ‹    j 1ö¹   ÿ5    D‹    ™H‹=    ÷ù‹    1ÒA‰Áè    ‰ÃXZƒ=     u
+Hƒ=     uD‹%    A)ÜëD‹%    H‹5    H‹=    H-    è    ƒ=     t\¾    ¿   è    H‰ïI‰Åè    L‰ïD‹    ‰Ş‰Á°.óª‹    ¹   j AUH‹=    ™÷ùD‰á1ÒA‰Áè    L‰ïè    ë.‹    ¹   j ‰ŞD‹    H‹=    U™÷ùD‰á1ÒA‰Áè    H‹=    A[H‰îA]è    H‹5    H‹=    A‰ÅHîè    ¹   ‰Æ‹    ™÷ùBl(ÿ)õD9åsDH‹5    H‹=    è    ‹    4+¹   APA¹   º   H‹=    j D@üè    AYAZƒ=     t9H‹-    E1äH9-    „`  ‹    D%    H‰ï‰ŞD‰â)ÙèAıÿÿH‹mëÑHƒ=     „0  H‹=    L%        L‰æè        ‰ÅH‹    Hƒx tCH‹5    H‹=    è    ‹    j ‰Ş¹   ATH‹=    ™D‹    ÷ù‰é1ÒA‰Áè    ^_L‹%    ëL9%    H‹=    t>‹-    H5    è    I‹<$)İ‰î+5    )Æè²úÿÿ‰ŞL‰ç1Ò‰ÁèjüÿÿM‹d$‰Ãë²M…ät_H-    H‰îè    H‹5    H‹=        ‰Ãè    ‹    ¹   j ‹5    D‹    U™H‹=    ÷ù)Ş‰Ù1ÒA‰Áè    ZYD‹    D‹    1É1ÒH‹5    H‹=    X[]A\A]é    U1öH-    S1ÛRH‹=    è    H‹|İ HÿÃè    Hƒûuí1ÛH‹=    H…ÿtH‹H…ÀtH‰ÇHƒÃ è    ëİè    H‹=    è    H‹=    1öè    H‹=    X[]é    ÿÇATL%    UH-    S…–   H‹    H…Ût,¿ÿÿÿÿè÷ÿÿH=    A¾4H‰Åè    H…Àt	H‰-    ëÈH-    H…Û„   ¿ÿÿÿÿèàöÿÿH=    ¾t H‰Ãè    H…ÀumH‰    ëËH=    è    H…ÀtI¿   è£öÿÿH‰    H‹    ¾t @„öuÍë%H=    è    H…Àu¿   ènöÿÿH‰    H‰Ã¾t @„öuÑ[]A\ÃAUI‰õATUSH‰ûQ€> t4€; t-E1äC¶l% @„ít!è    B¶#H‹ ‹9¨uIÿÄëÛHÿÃëÎ1ÛZH‰Ø[]A\A]ÃAWH5    AVAUATE1äUSHì8   dH‹<%(   H‰¼$(   H|$(è    H5    H‰Çè    H‰ÅH…íto‹    AD$9Ã}?ÿÃH‹=    ‰    HcÛH4İ    è    H‰    H…ÀuH4İ    H=    è    H‹    H5    1ÿJ‰,àIÿÄè    H‰ÅëŒ1ÿE‰æH‰|$E…ätH‹    H‹8è    H‰D$H‹    1öH‰5    H‰5    H…Û„f  H=    E1äE1íE1ÿè    HÿÀH‰D$Hƒ; „ã   1ÒA9Ö~#H‹    H‹;H‰T$H‹4Ğÿ    H‹T$H…Àu
+A9Öt
+é¦   HÿÂëÉE…öuH‹    H…Àt!H‰Xë"H‹T$H‹3H=    ÿ    …ÀtÕëH‰    1ÉH‰CH‰KH‰    ëUH‹    H‹T$H‹3H‹8ÿ    …ÀuM…ítI‰]ëH‰İ1ÒL‰kI‰İH‰SëM…ätI‰\$ëI‰ß1ÀL‰cI‰ÜH‰CHƒÃ éÿÿÿH…ít)Hƒ=     tH‹    H‰hH‰EëH‰-    L‰-    M…ÿt)Hƒ=     tH‹    L‰xI‰GëL‰=    L‰%    H‹    H‰    H‰    èåõÿÿH‹„$(   dH+%(   tè    HÄ8   []A\A]A^A_ÃAWAVAUATI‰üUH-    SH‰ïH‰óQè    HØH=ÿ  ‡¢   ƒ=     tH=    ¹   H‰îó¥H‹    º    H)ÂLt L<1ÀH…ÛJ|= L‰öHIÃH)Âè    H…Û~L‰÷L‰æH‰Ùó¤L‰=    èÁüÿÿHƒ=     u1ƒ=     t(H‰ï¹   H5    H)    ó¥Z[]A\A]A^A_é†üÿÿX[]A\A]A^A_Ã     ÿÿÿÿ    cannot realloc %zu bytes: strdup: cannot grab keyboard < > cannot grab focus   -v dmenu-5.4 -b -f -i -P -r usage: dmenu [-bfiPrv] [-l lines] [-p prompt] [-fn font] [-m monitor]
+             [-nb color] [-nf color] [-sb color] [-sf color] [-w windowid] -l -m -p -fn -nb -nf -sb -sf -w  warning: no locale support
+ cannot open display could not get embedding window attributes: 0x%lx * dmenu.font dmenu.color0 dmenu.color4 no fonts could be loaded. dmenu CLIPBOARD UTF8_STRING XOpenIM failed: could not open input device focusWindow clientWindow inputStyle #bbbbbb #222222 #eeeeee #005577 #000000 #00ffff monospace:size=10 NotoColorEmoji:pixelsize=8:antialias=true:autohint=true AWAVE1öAUA½   ATUSHìø  ‰|$dH‹,%(   H‰¬$è  H‰õD;l$O  McåH5    J‹\å H‰ßè    …ÀuH=    è    é©  H5    H‰ßè    …ÀuE1äD‰%    éù  H5    H‰ßè    …À„Ü  H5    H‰ßè    …Àu!H‹    H‰    H    H‰    é®  H5    H‰ßè    …ÀuÇ       éŒ  H5    H‰ßè    …ÀuÇ       éj  E}D9|$„@  H5    H‰ßè    …ÀuJ‹|åè    ‰    é(  H5    H‰ßè    …ÀuJ‹|åè    ‰    é   H5    H‰ßè    …ÀuJ‹DåH‰    éÜ   H5    H‰ßè    …ÀuJ‹DåH‰    é¸   H5    H‰ßè    …ÀuJ‹DåH‰    é”   H5    H‰ßè    …ÀuJ‹DåH‰    ësH5    H‰ßè    …ÀuJ‹DåH‰    ëRH5    H‰ßè    …ÀuJ‹DåH‰    ë1H5    H‰ßè    …ÀuJ‹DåH‰    ëH=    1Àè    ëE‰ıëA¾   AÿÅé¦ıÿÿ1ÿH5    è    H…ÀuH‹5    H=    è    ë	è    …Àtâ1ÿè    H‰    H…ÀuH=    è    H‹    H‹=    Hcƒà   ‰    HÁàHƒè   H‹hH‰-    H…ÿuH‰-    H‰îë1ö1Òè    H‰    H‰ÆH…ÀtÜH”$Ø   H‰ßè    …ÀuH‹5    H=    è    1ÀH¼$`  1íE1ä¹   H\$h¾   ó«‹    H‹=    H‰Ù‰„$p  ¸   HÁàH‰„$t  H„$`  H‰ÂH‰D$è    H‰-    I‰ÅH‰ÅD;d$h}XH‹u H‹=    è    ƒxu9fƒx t2H‹U ‹E1ÉH‹5    H‹=    H‰    ‰    è    H‰    ë	AÿÄHƒÅ@ë¡L‰ïè    L‹    H‹=    ‹5    M…Éu-HcÆHÁàH‡è   L‹H@‹P8H‹@PL‰    ‰    H‰    ‹    ÿ5    H‹    PD‹„$ô   ‹Œ$ğ   è    H‰    è    H‹=    è    AZA[H…À„!  H‰Çè    L‹D$H‰ÙH    H5    H‰ÇH‰Åè    ÿÈuH‹¼$h  è    H‰    L‹D$H‰ÙH‰ïH    H5    è    ÿÈuH‹¼$h  è    H‰    L‹D$H‰ÙH‰ïH    H5    è    ÿÈuH‹¼$h  è    H‰    L‹D$H‰ÙH‰ïH    H5    è    ÿÈuH‹¼$h  è    H‰    L‹D$H‰ÙH‰ïH    H5    è    ÿÈuH‹¼$h  è    H‰    H‰ïè    H‹=    º   H5    è    H…ÀuH=    è    H‹    H‹@P‹@‰    E…öt1ÿè    …Àuè    è    ë
+è    è    H    1íL5    H‰D$XL-    L%    H‰D$`Ht- JT5 ¹   H‹=    Lîè    I‰,HƒÅHƒıuÔH‹=    1ÒH5    è    H‹=    1ÒH5    H‰    è    H‰    H‹    H‹@P‹P‹    ƒÂÿÀ¯Â‰    ‰    H‹    H9    …t  H‹=    Ht$<è    I‰ÄH…À„W  H‹=    Ll$8Lt$@L‰êL‰öè    ‹-    …íx1É;l$<Œ  L‹|$@L9=    tHl$4Iƒÿw.1É1íéú   H‹|$PH…ÿtè    H‹D$@H9    t-L9øt(I‰ÇH‹=    I‰éL‰ñL‰şHT$HLD$Pè    …ÀtÇë¶H‹T$H‹=    L‰şè    …Àt•D‹Œ$`  D‹|$<1ÉIt$D‹œ$h  D‹”$d  E1À1íD‹´$l  EËEÖE9ø}\¿¿F¿~ĞD9ØAOÃD9ÊALÑ)Ğº    HÂ¿VúD9òAOÖD9×ALú)ú¿    H×¯Â9È‰ÈëD‰ÅAÿÀHƒÆ‰ÁëŸƒ=     ‰·   …É…¯   HT$HAQH‹5    H‹=    H‰ÑHD$<PAUAULL$PLD$Lè    HƒÄ …Àtv‹t$,‹|$0IL$1íD‹T$<DFDOD9Õ}U¿¿AD¿YĞD9ÀAOÀ9ÖMÖ)Ğº    HÂ¿QDÚD9ÊAOÑD9ßDMßD)ÚA»    AHÓ¯Â…ÀuHƒÁÿÅë¦HcíHkíLå¿E¿U‰D$,1Àƒ=     u
+¿E
++    ĞL‰ç‰D$0¿E‰    è    ë`H‹T$H‹5    H‹=    è    …ÀuH‹5    H=    è    E1À1Àƒ=     D‰D$,u‹„$l  +    ‰D$0‹„$h  ‰    H‹5    1ÉH…öt'€> t"H‹=    è    ‹    ¾   ‰Ç‰È™÷ş)Áù‹    ‰    ¹   ™÷ù‰    è    H‹    1ÿÇ„$À      D‹    D‹    H‹@H‰¼$€   H‹5    H‹=    HÇ„$°   € H‰D$pH‹    H‰„$È   ‹    Sh
+*  ÿ5    jPj ‹L$`‹T$\è    HƒÄ0H‹=    Ld$XH‰ÆH‰    L‰âè    H‹=    1É1Ò1öè    H‰ÅH…ÀuH=    1Àè    L‹    j º  1ÀH    L    H‰ïAPH5    è    H‹5    H‹=    H‰    è    Hƒ=     Y^„¨   D‹D$0‹L$,H‹    H‹5    H‹=    è    H‹5    º  ( H‹=    è    HL$@HT$HH‹5    H‹=    LL$4LD$Pè    …Àt=1íHƒ|$P t3H‹|$P;l$4s#H‹4ïH;5    tH‹=    º    HÿÅè    ëÒè    è    ‹    ‹5    L-    H‹=    è    è    é  1ÒL‹D$I‰Ù¹@   H‹=    L´$¨  H‰”$`  H‰îL‰òè    ‰D$‹D$hƒø„Á  ƒèƒø‡¸   ‹”$8  H‹„$`  öÂ„s  Hƒøy†º  H=ÿ  …â  H‹„$`  H=Wÿ  ‡{  H=Oÿ  ‡O  H=	ÿ  „î	  †I  H=ÿ  …Ê  H‹    H=    H…À…	  è    ö„$8  …"	  è    1ÿè    H‹5    H‰ïè    A‰Ç…Àt H¬$è  H‹=    H‰îè    …ÀtÏér
+  ‹„$è  ƒøƒø~ÏƒèƒøwÇIcD… Lèÿàƒø„‹	  ë²H‹    H9„$  u¡‹”$<  ƒúu
+¿   épÿÿÿH‹    ‹    1íH…Àt€8 t‹-    ‹    …ÀuHƒ=     uëÿÊ…§   ëZÿÊ…   D‹5    ëÿÊ…Œ   D‹5    A)î‹”$(  …ÒxwAîHƒ=     t0H‹5    Hƒ~ t"AÆA9ÖsEƒ=     tK‹„$,  9Á|@…Àx<ë+H‹=    H5    ‰T$‰L$è    ‹T$‹L$    ë³H‹5    H÷Şé5  ‹„$<  ƒøu?H‹    ö„$8  ¾   L‹    HE5    E1ÉH‹=    H‰Ñè    è    é\şÿÿƒøuH‹    H…Àté  ƒø„û  H‹„$8  º   HÁâ HƒàûH9Ğ…şÿÿƒ=     t^H‹-    H‹    ‹„$,  H9Õ„øıÿÿAÏA9Ç2A49ğ*H‹} è    ö„$8  „´ıÿÿH‰-    ÇE   éXÿÿÿH‹më·Hƒ=     „ªıÿÿH‹=    H5    -    è    H‹    L‹=        H…ÒtYIƒ tR‹Œ$(  9ÍGt 9ñ?éÁ   D‹5    ÅH5    è    I‹?A)îD‰ö+5    )Æè    ‹”$(  9Õ~M‹L;=    H‹=    u¶ë2L 9ÊâI‹?è    ö„$8  „ÒüÿÿL‰=    AÇG   éuşÿÿH5    è    H‹    H…Ò„¿üÿÿ‹5        ‹Œ$(  ‰÷)Ç9Ï üÿÿ9ÎŒ˜üÿÿH‰    H‰    è    éşÿÿH‹    H9„$  …küÿÿéğ  ƒ¼$    …XüÿÿD‹    D‹    1É1ÒH‹5    H‹=    è    é.üÿÿH‹    H9„$  „üÿÿè    éüÿÿH=ÿ  „q  è    ¶”$¨  H‹ öP…ƒıÿÿHct$L‰÷él  HƒøI†ÒûÿÿHƒèJHƒø/‡ÄûÿÿH    HcHÈÿàL=    éx  w)H=Qÿ  „  H=Sÿ  „ı  H=ÿ  „øúÿÿé}ûÿÿH=–ÿ  „Ù  H=˜ÿ  „Ô  é`ûÿÿHÇ„$`  Qÿ  éÅúÿÿHÇ„$`  ÿ  é´úÿÿHÇ„$`  ÿÿ  é£úÿÿ€â„šúÿÿHƒøG…®  HÇ„$`  Wÿ  éúÿÿHÇ„$`  Sÿ  énúÿÿHÇ„$`  ÿ  é]úÿÿHÇ„$`  	ÿ  éLúÿÿHÇ„$`  ÿ  ƒâû‰”$8  é1úÿÿHÇ„$`  Tÿ  é úÿÿHÇ„$`  Rÿ  éúÿÿH‹    H    Æ è    éóùÿÿH‹5    1ÿH÷Şè    éİùÿÿ¿ÿÿÿÿH‰L$è    H=    A¾4H‰Åè    H…ÀtH‰î1ÿH+t$è    H‹    H…Éu½L=    H‹    H…É„ƒùÿÿ¿ÿÿÿÿH‰L$è    H=    A¾4H‰Åè    H…À…WùÿÿH‰î1ÿH+t$è    ë³H‹    €âL‹    ¾   H‹=    HE5    E1ÉH‰ÁH‰Âè    é˜ùÿÿ¿ÿÿÿÿë¿   è    éûÿÿH=ÿ  …sıÿÿè    é×ùÿÿHƒèbHƒø
+‡^ùÿÿH    Hc‚HĞÿàHÇ„$`  Pÿ  é³øÿÿHÇ„$`  Vÿ  é¢øÿÿHÇ„$`  Uÿ  é‘øÿÿH-Qÿ  Hƒø‡)  H    Hc‚HĞÿàH=Ÿÿ  w,H=Œÿ  †äüÿÿH-ÿ  Hƒø‡ÔüÿÿH    Hc‚HĞÿàH=ÿÿ  …¸üÿÿH‹    H    €< „£øÿÿ¿   è    H‰    L‹    M…À„‚øÿÿ¿ÿÿÿÿè    L)ÀH‰Æ1ÿè    é úÿÿH‹    H=    €< t
+è    é‚  Hƒ=     uH‹    H‰    éÅùÿÿH‹    H‰    è    H‹    H‰    è    Hƒ=     t½H‹    H‹@H‰    H…ÀuÚë¤H‹    H9    …¥   1ÀH‰    éZùÿÿHƒ=     t&H‹    H…ÀtHƒx t	ƒ=     t¿ÿÿÿÿéÅ   ƒ=     …ƒ÷ÿÿH‹    H…À„ùÿÿH‹@H…À„ ùÿÿH‰    H‹    H9H…èøÿÿH‹    éÆ   H‹    ëH‹    H…À„)÷ÿÿH‰    H‰    éŒúÿÿö„$8  …ÓöÿÿH‹8éËöÿÿH‹    H…À„ŠøÿÿÇ@   é~øÿÿH‹    H    €< t¿   è    H‰    éTøÿÿƒ=     …­öÿÿH‹    H…À„7øÿÿH‹@H…À„*øÿÿH;    H‰    …øÿÿH‰    éæùÿÿH‹    H…À„`öÿÿH‹(¾ÿ  H‰ïè    H    H‰îH‰×H‰ÁH‰    ó¤Æ è    éÃ÷ÿÿH‹    H9”$   …öÿÿATH‹5    E1É1ÉSH‹=    A¸  SHD$hPÿt$(Rè    HƒÄ0…À…u÷ÿÿH‹l$XH…í„g÷ÿÿ¾
+   H‰ïè    H…ÀtH)èëH‰ïè    H‰ïH‰Æè    H‹|$Xè    é.÷ÿÿƒ¼$   „†õÿÿH‹5    H‹=    è    énõÿÿH‹„$è  dH+%(   tè    HÄø  ¸   []A\A]A^A_Ã                                                                                                                                                                                                                                                                                                                                                                                                                                   ÿ   à   ÿ   à   ÿ   à                                                                                    GCC: (GNU) 15.2.1 20250813               GNU  À           À                 zR x            7       H   0       ]   BDB B(ŒA0†A8ƒDpB8A0A(B BBB   $   |       «    A†AƒD@¢AA   ¤       !    Aƒ_   4   À          BBŒA †A(ƒA0ø(A ABB$   ø       Ÿ    A†AƒIP‘AA<              BEŒD †C(ƒD0|8I@c(A ABB   ˆ   `      ®   BBŒA †A(ƒC0d8P@M8B0e8M@d8A0‚
+8B@aM8Q@Y8E0]8T@K8B08I@^8A0“8N@Y8A0a(A ABB$   ì      €    A†JƒC kAA(         ÷    DŒH†H ƒßAB  4   @      Q    BEŒA †A(ƒD0z(D ABB H   x      ©   BIB B(ŒD0†A8ƒGğ@ƒ8A0A(B BBB  \   Ä      İ    BBB B(ŒD0†H8ƒG@§
+8A0A(B BBBEA8A0A(B BBB¼   $      ğ   BBE H(ŒA0†A8ƒG°f¸HÀn¸B°Ü¸WÀBÈBĞS°Ö¸EÀFÈBĞAØBàQ°O¸ZÀo¸A°Ë¸MÀNÈFĞDØAàI°”8F0A(B BBB                              ñÿ                                                                                  	             7            Ğ                   !                                         7       ]      #     à              *                   0     è              7     È              =     ”      «       J     ø              P     x              T     ?      !       `     P              d     Ü              j     `            v     ô              y     ğ              |     ä              „     ¨              ‰                         °              “     f      Ÿ       b    `                                ¦     ˜                                 ª     †      ®      ³     ì              ¶                   ½     À              Å     4      €       Í     ´      ÷       Ú     ”             é     «	      Q       +    ü	      ©      ò                   ù                         ¸              	   
+                   
+                   ¥      İ       !    Ø              1                                          8                   ?                  C    0              I            0       P                  W    p              \    h              f    H              m    @              s    8              x                      ˆ              „    €              ‰    X                                         
+                                                            ’                    —     "               œ     7               ¡     9               ¦     ;               «     M               °     O               µ     R               º     \               ¿     _               Å     b               Ë     e               Ñ     h               ×     ü               İ     ÿ               ã                   é                   ï     	              õ                   û                                                              k                                                          9              %     M              +     ~              1     €              7     ‹              =     ˜              C     ¥              I     ¿              O     Å              U     Ï              [     Û              a                   g                   m                                          s                     {                     ƒ                     ‡                     P                                          Ÿ                     ­                     ·                     Ò                     ç                     ö                                                                                    %                     -                     4                     <                     L                     U                     [                     i                     p                     „                     ‹                     ’                     š            ğ      Ÿ                     ß                     ¦                     ¼                     È                     Í                     ×                     Ş                     ä                     ô                                                                                    ,                     D                     T                     Z                     e                     s                     Š                     Ÿ                     ®                     Á                     Ô                     Û                     ê                     ö                                                               $                     2                     @                     H                     R                     ]                     m                     z                     …                     •                     š                     §                     ²                     Ä                     Ò                     Ú                     í                     
+                                           dmenu.c nextrune cursor readstdin passwd lines inputw items grabkeyboard embed dpy textw_clamp drw lrpad calcoffsets bh mw promptw curr next prev grabfocus drawitem sel drawmenu mh prompt matches cleanup movewordedge worddelimiters cistrstr tokn.2 tokv.1 matchend fstrstr fstrncmp insert reject_no_match last.0 topbar mon fonts colors screen root parentwin visual depth cmap alphas clip utf8 xic .LC0 .LC1 .LC2 .LC3 .LC4 .LC5 .LC6 .LC7 .LC8 .LC9 .LC10 .LC11 .LC12 .LC13 .LC15 .LC16 .LC17 .LC18 .LC19 .LC20 .LC21 .LC22 .LC23 .LC14 .LC24 .LC25 .LC26 .LC27 .LC28 .LC29 .LC30 .LC31 .LC32 .LC33 .LC34 .LC35 .LC36 .LC38 .LC37 .LC39 getline realloc die strdup __stack_chk_fail XGrabKeyboard nanosleep drw_fontset_getwidth_clamp drw_fontset_getwidth XGetInputFocus XSetInputFocus drw_setscheme drw_text drw_rect ecalloc strlen drw_map XUngrabKeyboard drw_free XSync XCloseDisplay strchr __ctype_tolower_loc strcpy strtok memmove main strcmp _GLOBAL_OFFSET_TABLE_ strncasecmp atoi setlocale stderr fputs XSupportsLocale XOpenDisplay strtol XGetWindowAttributes XGetVisualInfo XRenderFindVisualFormat XCreateColormap XFree drw_create XrmInitialize XResourceManagerString XrmGetStringDatabase XrmGetResource XrmDestroyDatabase drw_fontset_create isatty drw_scm_create XInternAtom XineramaQueryScreens XQueryTree XQueryPointer XCreateWindow XSetClassHint XOpenIM XCreateIC XMapRaised XReparentWindow XSelectInput drw_resize XmbLookupString exit XFilterEvent XNextEvent XConvertSelection __ctype_b_loc strnlen XGetWindowProperty XRaiseWindow                    Ì                    ü       Y             Û       n                    t             ä       „          k   üÿÿÿÿÿÿÿ“          l   üÿÿÿÿÿÿÿš             Ä       Ë          m   üÿÿÿÿÿÿÿÚ             Ä       ã          C   üÿÿÿÿÿÿÿè          n   üÿÿÿÿÿÿÿ            Ä                o   üÿÿÿÿÿÿÿ#         D   üÿÿÿÿÿÿÿ(         n   üÿÿÿÿÿÿÿ/            Ä       G         p   üÿÿÿÿÿÿÿ_                   l                            q   üÿÿÿÿÿÿÿ¯            ó       Ñ            t       ÿ         r   üÿÿÿÿÿÿÿ         s   üÿÿÿÿÿÿÿ         E   üÿÿÿÿÿÿÿ         n   üÿÿÿÿÿÿÿ4         q   üÿÿÿÿÿÿÿJ            L       O         t   üÿÿÿÿÿÿÿU            Ø       i                   t            ğ       }            L       „         F   üÿÿÿÿÿÿÿŠ            ì                   ä       –            à       ›         u   üÿÿÿÿÿÿÿ¢            L       ©         G   üÿÿÿÿÿÿÿ°            Ø       ¸         u   üÿÿÿÿÿÿÿ¿            Ø       Ğ            ¤       Ù            œ       ä                   ù            ğ                   ¤                   œ       &                   @            ¬       K            ¬       X            ğ       ™            t       ¦         v   üÿÿÿÿÿÿÿ­            \       »            t       Ç         w   üÿÿÿÿÿÿÿÓ         s   üÿÿÿÿÿÿÿŞ         H   üÿÿÿÿÿÿÿå         n   üÿÿÿÿÿÿÿú         q   üÿÿÿÿÿÿÿ            ”       !            L       *            $       9            ,       B                   G         x   üÿÿÿÿÿÿÿM            Ø       _            ğ       g            L       w         y   üÿÿÿÿÿÿÿ’                   ™            L                x   üÿÿÿÿÿÿÿ¥            è       ®            L       µ            ì       Ä         z   üÿÿÿÿÿÿÿË                   ß            $       æ            L       ë         x   üÿÿÿÿÿÿÿñ            Ø                                       ğ                   L                   à       !         y   üÿÿÿÿÿÿÿ+                   5            »       ?            ì       K            ä       R                   Y            L       `            ü       e         x   üÿÿÿÿÿÿÿk            Û       }         {   üÿÿÿÿÿÿÿˆ         |   üÿÿÿÿÿÿÿ’            ğ                    Ø       °            L       À         y   üÿÿÿÿÿÿÿÈ         p   üÿÿÿÿÿÿÿĞ            Ø       à            ğ       ç            L       ø         y   üÿÿÿÿÿÿÿÿ            L                u   üÿÿÿÿÿÿÿ            Ì                   L       $         u   üÿÿÿÿÿÿÿ1            Ø       G                   N            L       S         x   üÿÿÿÿÿÿÿY            ğ       u            L       €         z   üÿÿÿÿÿÿÿŠ                   ”            ¤                   œ       ª            ì       ±            ğ       Í            »       Û            L       â         F   üÿÿÿÿÿÿÿè            ä       ğ         u   üÿÿÿÿÿÿÿö            Ø       ÿ            ¤                                      L                x   üÿÿÿÿÿÿÿ            Ø       1            L       9            ğ       G         y   üÿÿÿÿÿÿÿP            ¤       Y            œ       `            L       h            ì       o         G   üÿÿÿÿÿÿÿt         u   üÿÿÿÿÿÿÿ‚            Ø       ¬         G   üÿÿÿÿÿÿÿ´         u   üÿÿÿÿÿÿÿ»                   Â            L       È            Ø       Ï         x   üÿÿÿÿÿÿÿÕ            Ø       â            ì       é            ğ       ò            L                y   üÿÿÿÿÿÿÿ            è                   ì                   \       $            L       :                   E            t       J         ~   üÿÿÿÿÿÿÿW         p   üÿÿÿÿÿÿÿf            Ä       €         p   üÿÿÿÿÿÿÿ‡         p   üÿÿÿÿÿÿÿ            L       “            üÿÿÿÿÿÿÿš            t       ¡         €   üÿÿÿÿÿÿÿ¨            t       »            ü       Ã            ü       Ñ            Ì       ç         @         ô         ‚   üÿÿÿÿÿÿÿ 	            Ì       		            ü       #	         @         0	         ‚   üÿÿÿÿÿÿÿ<	            Ì       E	         @         J	         ‚   üÿÿÿÿÿÿÿ`	            Ì       g	            Ì       z	         @         	         ‚   üÿÿÿÿÿÿÿ•	            Ì       Ñ	         ƒ   üÿÿÿÿÿÿÿ
+            ü       .
+         „   üÿÿÿÿÿÿÿ5
+         I   üÿÿÿÿÿÿÿ=
+         …   üÿÿÿÿÿÿÿK
+                   ]
+            ü      c
+                   s
+         m   üÿÿÿÿÿÿÿz
+            ü      
+         C   üÿÿÿÿÿÿÿ“
+         n   üÿÿÿÿÿÿÿš
+            ü      ¡
+         I   üÿÿÿÿÿÿÿ¯
+         …   üÿÿÿÿÿÿÿÊ
+            ü      Ò
+         |   üÿÿÿÿÿÿÿŞ
+            Ä       ç
+            ´       î
+            ¼       ş
+            ü                |   üÿÿÿÿÿÿÿ,            ü      >         A   üÿÿÿÿÿÿÿc            ´       }            ü       ƒ         A                      ¼       ¡            ´       ª            ü      »         A                      »                   ´       (            ¼       /            ´       ;            »       E            ´       V            ¼       ]            ´       d            ¼       k            ”       r            ¤                q   üÿÿÿÿÿÿÿ´            ü       Á         |   üÿÿÿÿÿÿÿÖ            Ó       à            üÿÿÿÿÿÿÿñ            Ì                †   üÿÿÿÿÿÿÿ2            Ì       >            »       G            Ó       Y            üÿÿÿÿÿÿÿ`            Ì       0         }   üÿÿÿÿÿÿÿ°            üÿÿÿÿÿÿÿC          J   üÿÿÿÿÿÿÿP          ˆ   üÿÿÿÿÿÿÿ[          K   üÿÿÿÿÿÿÿ`          ‰   üÿÿÿÿÿÿÿl          L   üÿÿÿÿÿÿÿt          ˆ   üÿÿÿÿÿÿÿ‚             üÿÿÿÿÿÿÿ          M   üÿÿÿÿÿÿÿ–          ˆ   üÿÿÿÿÿÿÿ¥          N   üÿÿÿÿÿÿÿ­          ˆ   üÿÿÿÿÿÿÿ¸       *   ‹   üÿÿÿÿÿÿÿ¿          A          Æ             §	      Í          A   üÿÿÿÿÿÿÿÙ          O   üÿÿÿÿÿÿÿá          ˆ   üÿÿÿÿÿÿÿë             Ø       û          P   üÿÿÿÿÿÿÿ         ˆ   üÿÿÿÿÿÿÿ            Ğ       ,         Q   üÿÿÿÿÿÿÿ4         ˆ   üÿÿÿÿÿÿÿB         Œ   üÿÿÿÿÿÿÿH                   T         R   üÿÿÿÿÿÿÿ\         ˆ   üÿÿÿÿÿÿÿj         Œ   üÿÿÿÿÿÿÿp                    |         S   üÿÿÿÿÿÿÿ„         ˆ   üÿÿÿÿÿÿÿ”                             T   üÿÿÿÿÿÿÿ¨         ˆ   üÿÿÿÿÿÿÿ¸         B   ,       Ä         U   üÿÿÿÿÿÿÿÌ         ˆ   üÿÿÿÿÿÿÿÜ         B          è         V   üÿÿÿÿÿÿÿğ         ˆ   üÿÿÿÿÿÿÿ          B   üÿÿÿÿÿÿÿ	         W   üÿÿÿÿÿÿÿ         ˆ   üÿÿÿÿÿÿÿ!         B          *         X   üÿÿÿÿÿÿÿ2         ˆ   üÿÿÿÿÿÿÿB         B          K         Y   üÿÿÿÿÿÿÿS         ˆ   üÿÿÿÿÿÿÿc            ô       l         Z   üÿÿÿÿÿÿÿs         n   üÿÿÿÿÿÿÿ‘         [   üÿÿÿÿÿÿÿ–            üÿÿÿÿÿÿÿ¢            üÿÿÿÿÿÿÿ©         \   üÿÿÿÿÿÿÿ®            üÿÿÿÿÿÿÿµ            üÿÿÿÿÿÿÿÀ         ‘   üÿÿÿÿÿÿÿÇ            t       Ó         ]   üÿÿÿÿÿÿÿØ         n   üÿÿÿÿÿÿÿß            t       æ            ô       ó            Œ       	            l                   d       #         ’   üÿÿÿÿÿÿÿ*            d       B         “   üÿÿÿÿÿÿÿM            d       T         ^   üÿÿÿÿÿÿÿY         n   üÿÿÿÿÿÿÿ            Œ       †            t       ¶         ”   üÿÿÿÿÿÿÿ½            D       Õ            t       Ú         •   üÿÿÿÿÿÿÿ÷            l       ş            t                   D                   <                –   üÿÿÿÿÿÿÿ            4       *         —   üÿÿÿÿÿÿÿ1            D       8            t       >            Œ       c            D       i            <       p            4       v            <       |            4       ƒ            l       ˜         ˜   üÿÿÿÿÿÿÿŸ            L       ¤         ™   üÿÿÿÿÿÿÿ«            t       °         š   üÿÿÿÿÿÿÿÅ         ›   üÿÿÿÿÿÿÿÔ         _   üÿÿÿÿÿÿÿÛ         `   üÿÿÿÿÿÿÿæ         œ   üÿÿÿÿÿÿÿ÷         o   üÿÿÿÿÿÿÿş         B   ,                _   üÿÿÿÿÿÿÿ         a   üÿÿÿÿÿÿÿ         œ   üÿÿÿÿÿÿÿ-         o   üÿÿÿÿÿÿÿ4         B          F         _   üÿÿÿÿÿÿÿM         b   üÿÿÿÿÿÿÿR         œ   üÿÿÿÿÿÿÿc         o   üÿÿÿÿÿÿÿj         B   üÿÿÿÿÿÿÿ|         _   üÿÿÿÿÿÿÿƒ         b   üÿÿÿÿÿÿÿˆ         œ   üÿÿÿÿÿÿÿ™         o   üÿÿÿÿÿÿÿ          B          ²         _   üÿÿÿÿÿÿÿ¹         a   üÿÿÿÿÿÿÿ¾         œ   üÿÿÿÿÿÿÿÏ         o   üÿÿÿÿÿÿÿÖ         B          Ş            üÿÿÿÿÿÿÿå            L       ñ         B   ,       ö            üÿÿÿÿÿÿÿ         c   üÿÿÿÿÿÿÿ         n   üÿÿÿÿÿÿÿ            L                   Ø       '         Ÿ   üÿÿÿÿÿÿÿ0                  5            3       <            3       A                  H         d   üÿÿÿÿÿÿÿQ         @   œ      ]         B   üÿÿÿÿÿÿÿd                               L       ‡             üÿÿÿÿÿÿÿœ            t       ¥         e   üÿÿÿÿÿÿÿª         ¡   üÿÿÿÿÿÿÿ±            t       º         f   üÿÿÿÿÿÿÿÁ            „       Æ         ¡   üÿÿÿÿÿÿÿÍ            |       Ô            L       á                   ï            ğ       õ            è       ü            l                   d                   t                ¢   üÿÿÿÿÿÿÿ-            t       B         v   üÿÿÿÿÿÿÿH                    d            l       ‰         —   üÿÿÿÿÿÿÿ•            l       ¦            t       ¾         £   üÿÿÿÿÿÿÿĞ            t       Ø         “   üÿÿÿÿÿÿÿz            ÿÿÿÿÿÿÿÿ—            l                   t       º         ¤   üÿÿÿÿÿÿÿV	            ûÿÿÿÿÿÿÿc	            è       v	            ì       {	         —   üÿÿÿÿÿÿÿ‰	            d       	            t       •	         “   üÿÿÿÿÿÿÿ 	            d       §	         ^   üÿÿÿÿÿÿÿ¬	         n   üÿÿÿÿÿÿÿ·	            ûÿÿÿÿÿÿÿÌ	            è       İ	            ì       ä	                   ÷	            L       ü	         u   üÿÿÿÿÿÿÿ
+            Ø       
+            ì       
+            à       ,
+            ä       1
+            ø	      8
+                   L
+            è       S
+            ì       f
+            d       m
+            t       …
+            4       “
+            <       Ÿ
+            D       ±
+         ¥   üÿÿÿÿÿÿÿ¼
+            t       Ë
+            \       Ó
+         ¦   üÿÿÿÿÿÿÿÚ
+            t       å
+         §   üÿÿÿÿÿÿÿô
+         g   üÿÿÿÿÿÿÿû
+         n   üÿÿÿÿÿÿÿ            \                h   üÿÿÿÿÿÿÿ         i   üÿÿÿÿÿÿÿ%         j   üÿÿÿÿÿÿÿ*         ¨   üÿÿÿÿÿÿÿ1            \       8            t       ?            T       D         ©   üÿÿÿÿÿÿÿK            ó       d            d       k            \       r            t       w         ª   üÿÿÿÿÿÿÿ~            d       Š            t                «   üÿÿÿÿÿÿÿ             d       §            t       ¶         £   üÿÿÿÿÿÿÿÚ            \       ã            t       ğ         «   üÿÿÿÿÿÿÿ÷         —   üÿÿÿÿÿÿÿü            b                  è                   ì                @   üÿÿÿÿÿÿÿ            L                ¬   üÿÿÿÿÿÿÿ             ‚      ;            T       V         ­   üÿÿÿÿÿÿÿæ            ”       í            ü       û         ‰   üÿÿÿÿÿÿÿ            0               ®   üÿÿÿÿÿÿÿ            \       $         ¯   üÿÿÿÿÿÿÿ:            t       B         °   üÿÿÿÿÿÿÿ€            \       §                   ­            ğ       ¿            à       Å                   Ğ            »       î            ä       ÿ            ì                   «       !            ¤       6                   Q            L       X         F   üÿÿÿÿÿÿÿe         u   üÿÿÿÿÿÿÿs            Ø       |            Ì       —            |       «            \       ³            „       ½            t       Å         ±   üÿÿÿÿÿÿÿÊ            ‚      Û            ¬                                      ¤       #            œ       L         ‰   üÿÿÿÿÿÿÿa            ”       z            »       ˆ            L                F   üÿÿÿÿÿÿÿ•            ä       š         u   üÿÿÿÿÿÿÿ¡            ¬       ¨            ¤       ®            Ø       Ù            ì       â         G   üÿÿÿÿÿÿÿç         u   üÿÿÿÿÿÿÿö            Ø       ı            ;                  œ                   L       .         ‰   üÿÿÿÿÿÿÿC            ”       W         G   üÿÿÿÿÿÿÿ\         u   üÿÿÿÿÿÿÿc            œ       r            ì       x            Ø       š            ¤       ¡            ”       ¦            \      ²            \       Ú            è       á            ì       ì            \       ó            L       ø         }   üÿÿÿÿÿÿÿ            \                   b      -         ²   üÿÿÿÿÿÿÿn         @   <       ~            ü       ™            Ì                    ü       ©            ø	      µ            Ì       ¿            ¡      Ó            üÿÿÿÿÿÿÿÚ         @         ç         ‚   üÿÿÿÿÿÿÿû            ¡                  Ì                   ü                   Ì       -            üÿÿÿÿÿÿÿ4         @         A         ‚   üÿÿÿÿÿÿÿY            ¡      b            |       l            \       x            t       €            „                ±   üÿÿÿÿÿÿÿ¤            °      º            0      Ô         @   ü       '         @   (      [         @   D      w            Ì       ~            ü       ’            üÿÿÿÿÿÿÿ™            Ì                    Ì       ³            üÿÿÿÿÿÿÿÀ            ¡      Ì            Ì       Ó            ü       Ş         |   üÿÿÿÿÿÿÿê            ›       ô            ´       û            ”                   ´                   ¤                   \                  ¬       !            ¤       &            \      -            ›       7            ¤       B            ¤       P            ¼       W            ”       f            Ì       r            Ë       |            ”                          ¡                   ¯            ”       Ì            ”       Ó            ¤       ä            ¬       ğ            œ       ù            ¬       	            ¤                   ”       2            ”       N            Ì       U            ü       e            üÿÿÿÿÿÿÿl            Ì       w                   …            ”       ¢            œ       ©            ”       ¶            ¤       Â            ”       Û         ³   üÿÿÿÿÿÿÿâ            ü       ò            Ì       ı            ø	      	            |                    \       -            t       D         ´   üÿÿÿÿÿÿÿk         ‚   üÿÿÿÿÿÿÿ}         |   üÿÿÿÿÿÿÿˆ            ¡      ’         —   üÿÿÿÿÿÿÿ¬            \       ³            t       ¸         µ   üÿÿÿÿÿÿÿÕ         q   üÿÿÿÿÿÿÿ           1   )                1   3                1   …                1   ;                1   ?                1   C                1   G                1                    1   O      $          1   S      (          1   ñ      ,          1   [      0          1   _      4          1   Ï      8          1   g      <          1   ë      @          1   Y      D          1   3      H          1   7      L          1   e      P          1   ?      T          1   C      X          1   G      \          1   K      `          1   O      d          1   S      h          1   W      l          1   [      p          1   _      t          1   c      x          1   g      |          1   ›      €          1   o      „          1   ı      ˆ          1   w      Œ          1   {                1         ”          1   ƒ      ˜          1   ‡      œ          1   =                 1   /      ¤          1   D      ¨          1   Y      ¬          1         °          1   –      ´          1   T      ¸          1   ¯      ¼          1   Ä      À          1   Ù      Ä          1         È          1   ·      Ì          1   å      Ğ          1         Ô          1   Ã      Ø          1         Ü          1   Ë      à          1   Ï      ä          1   Ó      è          1   ×      ì          1   ^      ğ          1   ß      ô          1   /      ø          1   ç      ü          1                   1   —               1   3               1   7               1   ;               1   ®               1   õ               1                  1   K                1         $         1   '      (         1   œ      ,         1   o      0         1   °      4         1   S      8         1         <         1         @         1         D         1   á      H         1   ã      L         1   0      P         1   4      T         1   8      X         1   <      \         1   @      `         1   D      d         1   H      h         1   m      l         1   “      p         1   Ô      t         1   w      x         1   ²      |         1   *      €         1   %      „         1         ˆ         1   l      Œ         1   p               1   ¼                 ¶                     ·                         +                   3                   ;                   C                    K      (             S      0             [      8             m                            4             7       €             ”      ¨             ?      Ä             `      ü             f      $                  d            †      ğ            4                  ´      D            «	      |            ü	      È            ¥      (         1            .symtab .strtab .shstrtab .rela.text .data .bss .rodata.str1.1 .rela.text.startup .rela.rodata .rela.data.rel .rela.data.rel.local .comment .note.GNU-stack .note.gnu.property .rela.eh_frame                                                                                        @       ‚                                   @               àE      @                          &                     Ä                                    ,                     Ğ       A                              1      2               Ğ      ¥                            E                     u      ğ                             @      @                ]      @&                          X                     h(      ¸                             S      @               `ƒ      x	                          e                      *                                    `      @               ØŒ      0          
+                 t                     0*      @                               o      @                     À                           „      0               p*                                                         Œ*                                                          *      0                              µ                     À*      à                             °      @               È      P                                                 .      @         k                 	                      à?      ú                                                         ¿                              
+
+
+=== ./dmenu ===
+ELF          >     >      @       ¨¢          @ 8  @         @       @       @                                ´      ´      ´                                                         ˜      ˜                                           É:      É:                    `       `       `      ô      ô                   x}      x}      x}            PI                   ˆ}      ˆ}      ˆ}      0      0                   P      P      P      @       @                                      $       $                    Ôn      Ôn      Ôn                             Såtd   P      P      P      @       @              Påtd   Äe      Äe      Äe      ,      ,             Qåtd                                                  Råtd   x}      x}      x}      ˆ      ˆ                0      GNU € À           À   	        À                   GNU  PÖˆø}ÁÀFĞ­E¸+­G=/lib64/ld-linux-x86-64.so.2    g            €      g   fUa9ò‹                        ]                     ?                     u                     P                     ²                                           g                     °                     Î                     ì                     ¯                                            4                     û                     Y                     ‰                     ¼                     0                     Q                                           '                     {                     Œ                     ÿ                     F                                                                   *                     —                     C                     À                     $                     e                      T                     í                                          {                     ,                       m                     ‚                     ô  "                   M                     á                     š                     r                      ğ                                                                                    Î                     3                     t                     ¶                     û                      V                      Û                     e                                          S                     ¢                     @                     ×                      @                     ^                     Û                     :                     Ô                     C                                          9                     §                     æ                      .                     ,                     \                     m                     3                     à                     ¢                                                                                      º                      ~                     ü                     È                                                                –                     Ç                     d                     Ÿ                                                                ¬                      s                     +                     ²                     »                                                               a                     =    €ƒ             Í     ƒ              _ITM_deregisterTMCloneTable __gmon_start__ _ITM_registerTMCloneTable XCreateColormap XGetInputFocus XFilterEvent XDrawRectangle XOpenDisplay XCreateFontCursor XInternAtom XCreatePixmap XGrabKeyboard XGetVisualInfo XSetInputFocus XrmGetStringDatabase XUngrabKeyboard XGetWindowAttributes XReparentWindow XGetWindowProperty XSupportsLocale XCreateGC XCreateIC XFree XCloseDisplay XSetClassHint XRaiseWindow XFreePixmap XrmInitialize XFreeCursor XConvertSelection XSetLineAttributes XFillRectangle XNextEvent XResourceManagerString XCopyArea XQueryTree XrmDestroyDatabase XSync XSelectInput XSetForeground XOpenIM XrmGetResource XMapRaised XQueryPointer XCreateWindow XFreeGC XmbLookupString XineramaQueryScreens FcDefaultSubstitute FcPatternAddBool FcPatternDuplicate FcCharSetCreate FcNameParse FcConfigSubstitute FcCharSetDestroy FcCharSetAddChar FcPatternDestroy FcPatternAddCharSet XRenderFindVisualFormat XftTextExtentsUtf8 XftDrawStringUtf8 XftDrawCreate XftCharExists XftFontClose XftColorAllocName XftDrawDestroy XftFontOpenPattern XftFontOpenName XftFontMatch strcpy nanosleep stdin __stack_chk_fail free exit strdup memmove strtok strtol strlen __ctype_b_loc strstr strnlen realloc getline isatty atoi __libc_start_main stderr strncasecmp __ctype_tolower_loc __cxa_finalize setlocale strchr strerror calloc fputc vfprintf fputs strcmp __errno_location strncmp libX11.so.6 libXinerama.so.1 libfontconfig.so.1 libXft.so.2 libXrender.so.1 libc.so.6 GLIBC_2.34 GLIBC_2.4 GLIBC_2.3 GLIBC_2.2.5                                                                                                                 ¥         ´‘–   ¯     ii   º     ii   Ä     ui	   Î      x}             ğ>      €}              >      ƒ             ƒ      @ƒ             .b      Hƒ             6b      Pƒ             >b      Xƒ             Fb      `ƒ             Nb      hƒ             Vb      pƒ             ^b      xƒ             pb      ¸                    À                    È         &           Ğ         )           Ø         C           à         c           ƒ         1            ƒ                    €ƒ         g            ƒ         h            €                    €                    €                    €                     €                    (€                    0€                    8€                    @€         	           H€         
+           P€                    X€                    `€                    h€                    p€                    x€                    €€                    ˆ€                    €                    ˜€                     €                    ¨€                    °€                    ¸€                    À€                    È€                    Ğ€                    Ø€                    à€                     è€         !           ğ€         "           ø€         #                     $                    %                    '                    (                     *           (         +           0         ,           8         -           @         .           H         /           P         0           X         2           `         3           h         4           p         5           x         6           €         7           ˆ         8                    9           ˜         :                     ;           ¨         <           °         =           ¸         >           À         ?           È         @           Ğ         A           Ø         B           à         D           è         E           ğ         F           ø         G            ‚         H           ‚         I           ‚         J           ‚         K            ‚         L           (‚         M           0‚         N           8‚         O           @‚         P           H‚         Q           P‚         R           X‚         S           `‚         T           h‚         U           p‚         V           x‚         W           €‚         X           ˆ‚         Y           ‚         Z           ˜‚         [            ‚         \           ¨‚         ]           °‚         ^           ¸‚         _           À‚         `           È‚         a           Ğ‚         b           Ø‚         d           à‚         e           è‚         f                                                                                                                   óúHƒìH‹©_  H…ÀtÿĞHƒÄÃ     ÿ5Ê_  ÿ%Ì_  @ ÿ%Ê_  h    éàÿÿÿÿ%Â_  h   éĞÿÿÿÿ%º_  h   éÀÿÿÿÿ%²_  h   é°ÿÿÿÿ%ª_  h   é ÿÿÿÿ%¢_  h   éÿÿÿÿ%š_  h   é€ÿÿÿÿ%’_  h   épÿÿÿÿ%Š_  h   é`ÿÿÿÿ%‚_  h	   éPÿÿÿÿ%z_  h
+   é@ÿÿÿÿ%r_  h   é0ÿÿÿÿ%j_  h   é ÿÿÿÿ%b_  h   éÿÿÿÿ%Z_  h   é ÿÿÿÿ%R_  h   éğşÿÿÿ%J_  h   éàşÿÿÿ%B_  h   éĞşÿÿÿ%:_  h   éÀşÿÿÿ%2_  h   é°şÿÿÿ%*_  h   é şÿÿÿ%"_  h   éşÿÿÿ%_  h   é€şÿÿÿ%_  h   épşÿÿÿ%
+_  h   é`şÿÿÿ%_  h   éPşÿÿÿ%ú^  h   é@şÿÿÿ%ò^  h   é0şÿÿÿ%ê^  h   é şÿÿÿ%â^  h   éşÿÿÿ%Ú^  h   é şÿÿÿ%Ò^  h   éğıÿÿÿ%Ê^  h    éàıÿÿÿ%Â^  h!   éĞıÿÿÿ%º^  h"   éÀıÿÿÿ%²^  h#   é°ıÿÿÿ%ª^  h$   é ıÿÿÿ%¢^  h%   éıÿÿÿ%š^  h&   é€ıÿÿÿ%’^  h'   épıÿÿÿ%Š^  h(   é`ıÿÿÿ%‚^  h)   éPıÿÿÿ%z^  h*   é@ıÿÿÿ%r^  h+   é0ıÿÿÿ%j^  h,   é ıÿÿÿ%b^  h-   éıÿÿÿ%Z^  h.   é ıÿÿÿ%R^  h/   éğüÿÿÿ%J^  h0   éàüÿÿÿ%B^  h1   éĞüÿÿÿ%:^  h2   éÀüÿÿÿ%2^  h3   é°üÿÿÿ%*^  h4   é üÿÿÿ%"^  h5   éüÿÿÿ%^  h6   é€üÿÿÿ%^  h7   épüÿÿÿ%
+^  h8   é`üÿÿÿ%^  h9   éPüÿÿÿ%ú]  h:   é@üÿÿÿ%ò]  h;   é0üÿÿÿ%ê]  h<   é üÿÿÿ%â]  h=   éüÿÿÿ%Ú]  h>   é üÿÿÿ%Ò]  h?   éğûÿÿÿ%Ê]  h@   éàûÿÿÿ%Â]  hA   éĞûÿÿÿ%º]  hB   éÀûÿÿÿ%²]  hC   é°ûÿÿÿ%ª]  hD   é ûÿÿÿ%¢]  hE   éûÿÿÿ%š]  hF   é€ûÿÿÿ%’]  hG   épûÿÿÿ%Š]  hH   é`ûÿÿÿ%‚]  hI   éPûÿÿÿ%z]  hJ   é@ûÿÿÿ%r]  hK   é0ûÿÿÿ%j]  hL   é ûÿÿÿ%b]  hM   éûÿÿÿ%Z]  hN   é ûÿÿÿ%R]  hO   éğúÿÿÿ%J]  hP   éàúÿÿÿ%B]  hQ   éĞúÿÿÿ%:]  hR   éÀúÿÿÿ%2]  hS   é°úÿÿÿ%*]  hT   é úÿÿÿ%"]  hU   éúÿÿÿ%]  hV   é€úÿÿÿ%]  hW   épúÿÿÿ%
+]  hX   é`úÿÿÿ%]  hY   éPúÿÿÿ%ú\  hZ   é@úÿÿÿ%ò\  h[   é0úÿÿÿ%ê\  h\   é úÿÿÿ%â\  h]   éúÿÿAWAVE1öAUA½   ATUSHìø  ‰|$dH‹,%(   H‰¬$è  H‰õD;l$O  McåH5ü9  J‹\å H‰ßè¬ıÿÿ…ÀuH=ç9  èlúÿÿé©  H5à9  H‰ßèˆıÿÿ…ÀuE1äD‰%z\  éù  H5Á9  H‰ßèfıÿÿ…À„Ü  H5­9  H‰ßèOıÿÿ…Àu!H‹Y  H‰M\  HÊ!  H‰7\  é®  H5|9  H‰ßèıÿÿ…ÀuÇ}     éŒ  H5]9  H‰ßèùüÿÿ…ÀuÇs}     éj  E}D9|$„@  H5À9  H‰ßèÈüÿÿ…ÀuJ‹|åèºûÿÿ‰p|  é(  H5›9  H‰ßè üÿÿ…ÀuJ‹|åè’ûÿÿ‰[  é   H5v9  H‰ßèxüÿÿ…ÀuJ‹DåH‰(|  éÜ   H5U9  H‰ßèTüÿÿ…ÀuJ‹DåH‰¤[  é¸   H559  H‰ßè0üÿÿ…ÀuJ‹DåH‰X[  é”   H59  H‰ßèüÿÿ…ÀuJ‹DåH‰,[  ësH5ø8  H‰ßèëûÿÿ…ÀuJ‹DåH‰#[  ëRH5Û8  H‰ßèÊûÿÿ…ÀuJ‹DåH‰úZ  ë1H5¾8  H‰ßè©ûÿÿ…ÀuJ‹DåH‰A|  ëH=ï7  1Àè1  ëE‰ıëA¾   AÿÅé¦ıÿÿ1ÿH5+:  èÖüÿÿH…ÀuH‹5êZ  H=c8  è.úÿÿë	èùÿÿ…Àtâ1ÿèÌøÿÿH‰]{  H…ÀuH=U8  è¸0  H‹E{  H‹=¾{  Hcƒà   ‰I{  HÁàHƒè   H‹hH‰-{  H…ÿuH‰-ÿz  H‰îë1ö1ÒèÉùÿÿH‰êz  H‰ÆH…ÀtÜH”$Ø   H‰ßèÊûÿÿ…ÀuH‹5Çz  H=è7  è70  1ÀH¼$`  1íE1ä¹   H\$h¾   ó«‹½z  H‹=z  H‰Ù‰„$p  ¸   HÁàH‰„$t  H„$`  H‰ÂH‰D$èFûÿÿH‰-7z  I‰ÅH‰ÅD;d$h}XH‹u H‹=Oz  èböÿÿƒxu9fƒx t2H‹U ‹E1ÉH‹5%z  H‹=&z  H‰ïy  ‰áy  èl÷ÿÿH‰Íy  ë	AÿÄHƒÅ@ë¡L‰ïèRöÿÿL‹Ãy  H‹=ìy  ‹5şy  M…Éu-HcÆHÁàH‡è   L‹H@‹P8H‹@PL‰‘y  ‰ƒy  H‰ty  ‹vy  ÿ5hy  H‹™y  PD‹„$ô   ‹Œ$ğ   èü!  H‰]y  èÈøÿÿH‹=yy  è,öÿÿAZA[H…À„!  H‰ÇèWùÿÿL‹D$H‰ÙH™6  H5”6  H‰ÇH‰ÅèfúÿÿÿÈuH‹¼$h  èµøÿÿH‰^X  L‹D$H‰ÙH‰ïH]6  H5c6  è0úÿÿÿÈuH‹¼$h  èøÿÿH‰ X  L‹D$H‰ÙH‰ïH'6  H5:6  èúùÿÿÿÈuH‹¼$h  èIøÿÿH‰ÂW  L‹D$H‰ÙH‰ïHñ5  H56  èÄùÿÿÿÈuH‹¼$h  èøÿÿH‰¤W  L‹D$H‰ÙH‰ïH»5  H5Á5  èùÿÿÿÈuH‹¼$h  èİ÷ÿÿH‰fW  H‰ïè^õÿÿH‹=x  º   H5kW  è !  H…ÀuH=’5  è‰-  H‹îw  H‹@P‹@‰mx  E…öt1ÿè•ôÿÿ…ÀuèI  èç  ë
+èà  è8  Hf5  1íL5û8  H‰D$XL-ÏV  L%hw  H‰D$`Ht- JT5 ¹   H‹=}w  Lîèç"  I‰,HƒÅHƒıuÔH‹=ˆw  1ÒH55  èøÿÿH‹=sw  1ÒH55  H‰sw  èö÷ÿÿH‰_w  H‹(w  H‹@P‹P‹×v  ƒÂÿÀ¯Â‰±w  ‰£w  H‹ w  H9w  …t  H‹=w  Ht$<èBóÿÿI‰ÄH…À„W  H‹=÷v  Ll$8Lt$@L‰êL‰öèÚõÿÿ‹-¸U  …íx1É;l$<Œ  L‹|$@L9=¸v  tHl$4Iƒÿw.1É1íéú   H‹|$PH…ÿtèóòÿÿH‹D$@H9‡v  t-L9øt(I‰ÇH‹=~v  I‰éL‰ñL‰şHT$HLD$Pèøÿÿ…ÀtÇë¶H‹T$H‹=Tv  L‰şè4÷ÿÿ…Àt•D‹Œ$`  D‹|$<1ÉIt$D‹œ$h  D‹”$d  E1À1íD‹´$l  EËEÖE9ø}\¿¿F¿~ĞD9ØAOÃD9ÊALÑ)Ğº    HÂ¿VúD9òAOÖD9×ALú)ú¿    H×¯Â9È‰ÈëD‰ÅAÿÀHƒÆ‰ÁëŸƒ=…T   ‰·   …É…¯   HT$HAQH‹5…u  H‹=†u  H‰ÑHD$<PAUAULL$PLD$Lè"öÿÿHƒÄ …Àtv‹t$,‹|$0IL$1íD‹T$<DFDOD9Õ}U¿¿AD¿YĞD9ÀAOÀ9ÖMÖ)Ğº    HÂ¿QDÚD9ÊAOÑD9ßDMßD)ÚA»    AHÓ¯Â…ÀuHƒÁÿÅë¦HcíHkíLå¿E¿U‰D$,1Àƒ=¥S   u
+¿E
++5u  ĞL‰ç‰D$0¿E‰&u  èñÿÿë`H‹T$H‹5‹t  H‹=”t  èwõÿÿ…ÀuH‹5tt  H=•1  èä)  E1À1Àƒ=DS   D‰D$,u‹„$l  +Ìt  ‰D$0‹„$h  ‰¿t  H‹5Øs  1ÉH…öt'€> t"H‹=t  èÅ(  ‹†t  ¾   ‰Ç‰È™÷ş)Áù‹„t  ‰rt  ¹   ™÷ù‰ht  è°  H‹”s  1ÿÇ„$À      D‹Lt  D‹It  H‹@H‰¼$€   H‹5®s  H‹=·s  HÇ„$°   € H‰D$pH‹_s  H‰„$È   ‹Ys  Sh
+*  ÿ5Us  jPj ‹L$`‹T$\è«ğÿÿHƒÄ0H‹=hs  Ld$XH‰ÆH‰As  L‰âèyğÿÿH‹=Js  1É1Ò1öègóÿÿH‰ÅH…ÀuH=Ö0  1Àè•(  L‹
+s  j º  1ÀHğ0  Lİ0  H‰ïAPH5ê0  èòîÿÿH‹5Ûr  H‹=ìr  H‰År  èXôÿÿHƒ=Xs   Y^„¨   D‹D$0‹L$,H‹°r  H‹5¡r  H‹=²r  èôÿÿH‹5–r  º  ( H‹=šr  èíñÿÿHL$@HT$HH‹5tr  H‹=}r  LL$4LD$Pèôÿÿ…Àt=1íHƒ|$P t3H‹|$P;l$4s#H‹4ïH;52r  tH‹=Ar  º    HÿÅèŒñÿÿëÒè…îÿÿèO  ‹–r  ‹5”r  L-1  H‹=æq  è3  èK  é  1ÒL‹D$I‰Ù¹@   H‹=Éq  L´$¨  H‰”$`  H‰îL‰òè6òÿÿ‰D$‹D$hƒø„Á  ƒèƒø‡¸   ‹”$8  H‹„$`  öÂ„s  Hƒøy†º  H=ÿ  …â  H‹„$`  H=Wÿ  ‡{  H=Oÿ  ‡O  H=	ÿ  „î	  †I  H=ÿ  …Ê  H‹^q  H=¿q  H…À…	  èÑíÿÿö„$8  …"	  è  1ÿè×íÿÿH‹5ğp  H‰ïèÈîÿÿA‰Ç…Àt H¬$è  H‹=êp  H‰îèZïÿÿ…ÀtÏér
+  ‹„$è  ƒøƒø~ÏƒèƒøwÇIcD… Lèÿàƒø„‹	  ë²H‹Œp  H9„$  u¡‹”$<  ƒúu
+¿   épÿÿÿH‹p  ‹óp  1íH…Àt€8 t‹-Ñp  ‹óo  …ÀuHƒ=›p   uëÿÊ…§   ëZÿÊ…   D‹5¦p  ëÿÊ…Œ   D‹5p  A)î‹”$(  …ÒxwAîHƒ=Dp   t0H‹53p  Hƒ~ t"AÆA9ÖsEƒ=o   tK‹„$,  9Á|@…Àx<ë+H‹=«o  H5Ï+  ‰T$‰L$è\$  ‹T$‹L$p  ë³H‹5 p  H÷Şé5  ‹„$<  ƒøu?H‹•o  ö„$8  ¾   L‹ao  HE5o  E1ÉH‹=go  H‰ÑèGìÿÿè¡  é\şÿÿƒøuH‹o  H…Àté  ƒø„û  H‹„$8  º   HÁâ HƒàûH9Ğ…şÿÿƒ=¥n   t^H‹-8o  H‹)o  ‹„$,  H9Õ„øıÿÿAÏA9Ç2A49ğ*H‹} è€ëÿÿö„$8  „´ıÿÿH‰-ãn  ÇE   éXÿÿÿH‹më·Hƒ=ñn   „ªıÿÿH‹=tn  H5˜*  -ÿn  è'#  H‹»n  L‹=¬n  Ún  H…ÒtYIƒ tR‹Œ$(  9ÍGt 9ñ?éÁ   D‹5Ãn  ÅH5G*  èÚ"  I‹?A)îD‰ö+5’n  )Æè'  ‹”$(  9Õ~M‹L;=9n  H‹=âm  u¶ë2L 9ÊâI‹?èêÿÿö„$8  „ÒüÿÿL‰=n  AÇG   éuşÿÿH5Ò)  èe"  H‹ém  H…Ò„¿üÿÿ‹5*n  n  ‹Œ$(  ‰÷)Ç9Ï üÿÿ9ÎŒ˜üÿÿH‰ºm  H‰£m  èŸ
+  éşÿÿH‹Zm  H9„$  …küÿÿéğ  ƒ¼$    …XüÿÿD‹¾m  D‹»m  1É1ÒH‹5 m  H‹=	m  èÇ  é.üÿÿH‹m  H9„$  „üÿÿè4  éüÿÿH=ÿ  „q  èëÿÿ¶”$¨  H‹ öP…ƒıÿÿHct$L‰÷él  HƒøI†ÒûÿÿHƒèJHƒø/‡ÄûÿÿH~,  HcHÈÿàL=.m  éx  w)H=Qÿ  „  H=Sÿ  „ı  H=ÿ  „øúÿÿé}ûÿÿH=–ÿ  „Ù  H=˜ÿ  „Ô  é`ûÿÿHÇ„$`  Qÿ  éÅúÿÿHÇ„$`  ÿ  é´úÿÿHÇ„$`  ÿÿ  é£úÿÿ€â„šúÿÿHƒøG…®  HÇ„$`  Wÿ  éúÿÿHÇ„$`  Sÿ  énúÿÿHÇ„$`  ÿ  é]úÿÿHÇ„$`  	ÿ  éLúÿÿHÇ„$`  ÿ  ƒâû‰”$8  é1úÿÿHÇ„$`  Tÿ  é úÿÿHÇ„$`  Rÿ  éúÿÿH‹ãk  Hl  Æ è8  éóùÿÿH‹5Çk  1ÿH÷ŞèË  éİùÿÿ¿ÿÿÿÿH‰L$è  H=f,  A¾4H‰ÅèeêÿÿH…ÀtH‰î1ÿH+t$è  H‹zk  H…Éu½L=k  H‹gk  H…É„ƒùÿÿ¿ÿÿÿÿH‰L$è¸  H=,  A¾4H‰ÅèêÿÿH…À…WùÿÿH‰î1ÿH+t$è1  ë³H‹Êj  €âL‹ j  ¾   H‹=¬j  HE5´j  E1ÉH‰ÁH‰Âè~çÿÿé˜ùÿÿ¿ÿÿÿÿë¿   èõ  éûÿÿH=ÿ  …sıÿÿè_  é×ùÿÿHƒèbHƒø
+‡^ùÿÿHØ*  Hc‚HĞÿàHÇ„$`  Pÿ  é³øÿÿHÇ„$`  Vÿ  é¢øÿÿHÇ„$`  Uÿ  é‘øÿÿH-Qÿ  Hƒø‡)  H±*  Hc‚HĞÿàH=Ÿÿ  w,H=Œÿ  †äüÿÿH-ÿ  Hƒø‡ÔüÿÿH™*  Hc‚HĞÿàH=ÿÿ  …¸üÿÿH‹j  H.j  €< „£øÿÿ¿   èS  H‰ãi  L‹Üi  M…À„‚øÿÿ¿ÿÿÿÿè2  L)ÀH‰Æ1ÿèÊ  é úÿÿH‹°i  H=Ùi  €< t
+èNçÿÿé‚  Hƒ=ai   uH‹pi  H‰Ii  éÅùÿÿH‹]i  H‰Fi  è2  H‹Bi  H‰3i  è  Hƒ=i   t½H‹i  H‹@H‰i  H…ÀuÚë¤H‹i  H9íh  …¥   1ÀH‰i  éZùÿÿHƒ=	i   t&H‹Èh  H…ÀtHƒx t	ƒ=)h   t¿ÿÿÿÿéÅ   ƒ=h   …ƒ÷ÿÿH‹•h  H…À„ùÿÿH‹@H…À„ ùÿÿH‰xh  H‹h  H9H…èøÿÿH‹xh  éÆ   H‹\h  ëH‹ch  H…À„)÷ÿÿH‰Kh  H‰4h  éŒúÿÿö„$8  …ÓöÿÿH‹8éËöÿÿH‹h  H…À„ŠøÿÿÇ@   é~øÿÿH‹.h  HWh  €< t¿   è€  H‰h  éTøÿÿƒ=@g   …­öÿÿH‹¿g  H…À„7øÿÿH‹@H…À„*øÿÿH;ªg  H‰›g  …øÿÿH‰g  éæùÿÿH‹‚g  H…À„`öÿÿH‹(¾ÿ  H‰ïèÑäÿÿHÊg  H‰îH‰×H‰ÁH‰Šg  ó¤Æ èä  éÃ÷ÿÿH‹#g  H9”$   …öÿÿATH‹5ìf  E1É1ÉSH‹=÷f  A¸  SHD$hPÿt$(RèØãÿÿHƒÄ0…À…u÷ÿÿH‹l$XH…í„g÷ÿÿ¾
+   H‰ïèáåÿÿH…ÀtH)èëH‰ïè¯äÿÿH‰ïH‰Æè  H‹|$Xèêâÿÿé.÷ÿÿƒ¼$   „†õÿÿH‹5`f  H‹=qf  èDãÿÿénõÿÿH‹„$è  dH+%(   tèæÿÿHÄø  ¸   []A\A]A^A_Ãóú1íI‰Ñ^H‰âHƒäğPTE1À1ÉH=ñçÿÿÿ»A  ôf.„     H=IE  HBE  H9øtH‹vA  H…Àt	ÿà€    Ã€    H=E  H5E  H)şH‰ğHÁî?HÁøHÆHÑştH‹=A  H…ÀtÿàfD  Ã€    óú€=ıD   u3UHƒ=A   H‰åtH‹=FD  ÿA  ècÿÿÿÆÔD  ]Ãf.„     Ã@ ff.„     óúégÿÿÿH‹e  HcÿH¶e  HúHĞH‰ÖHúx¾HøáÀ   ù€   täH‰ğÃAW1ÿAVAUATUSHƒì8dH‹%(   H‰D$(1Àƒ=Ie   H‰|$H‰|$ t1ö‰5ad  ‰57e  éó   1í1ÛH‹ÿC  H|$Ht$ èäÿÿL‹%ñd  I‰ÅHƒøÿ„–   LsI9îr8HÅ   L‰çH‰îHÁæH‰t$è¨åÿÿH‹t$H…ÀH‰±d  uH=$   è¿  H‹D$B€|(ÿ
+uBÆD(ÿ L‹%‰d  H‹|$HÁãè³ãÿÿIÜI‰$H…ÀuH=ş  è  H‹\d  1É‰LL‰óé@ÿÿÿH‹|$èÌáÿÿM…ätH‰Ø1ÒHÁàI‰‹pc  H9ØHGÃ‰cc  H‹D$(dH+%(   tèrãÿÿHƒÄ8[]A\A]A^A_ÃUSHƒì(dH‹%(   H‰D$1À1ÀHƒ=d   HÇD$@B H‰D$u_»è  Hl$H‹=jc  E1ÉA¸   ¹   º   Hc‡à   HÁàH‡è   H‹pèäãÿÿ…Àt1öH‰ïèvãÿÿÿËu¹H=  1Àèˆ  H‹D$dH+%(   tè¿âÿÿHƒÄ([]ÃS‰ò‰óH‰şH‹=Éb  èº  Jc  9ØGÃ[ÃAUATUSR‹fb  …Ût	¯Cc  ëSH‹=–b  H5º  ‹)c  ‹-c  -c  è=  H‹=qb  H5—  D‹-ïb  A‰Äè   D-àb  D)ë)ëD)ã)ÃH‹›b  1íH‰Šb  H…Àt!ƒ=êa   uH‹8‰ŞèJÿÿÿë‹¾b  Å9ë}H‹eb  1íë:H‹Rb  H‹@ë»H‹@H…Àt:ƒ=¨a   u)H‹8‰ŞèÿÿÿÅ9ë|!H‹3b  H‹@H‰(b  H…ÀuÇë‹_b  ëÙX[]A\A]ÃUS»d   Hƒì8dH‹%(   H‰D$(1À1ÀHl$HÇD$ €–˜ H‰D$H‹=¢a  Ht$H‰êèàÿÿH‹5va  H9t$t1H‹=€a  1Éº   èÜàÿÿ1öH|$è°áÿÿÿËu»H=d  1ÀèÂ  H‹D$(dH+%(   tèùàÿÿHƒÄ8[]ÃAUA‰ÍATA‰ÔU‰õSH‰ûPH9Aa  H‹=ò`  u	H‹5Á`  ëƒ{ t	H‹5º`  ëH‹5¡`  èß  ‹Ra  j ‰î¹   ÿ3D‹Xa  ™H‹=¬`  ÷ùD‰éD‰âA‰Áè  HƒÄ[]A\A]ÃAUATUS1ÛQH‹5Q`  H‹=z`  èˆ  D‹
+a  1ÒH‹=e`  V‹ş`  A¹   1öjèl  H‹`  _AXH…ÀtR€8 tMH‹5`  H‹=-`  è;  ‹®`  j 1ö¹   ÿ5Ó_  D‹°`  ™H‹=`  ÷ù‹`  1ÒA‰Áèg  ‰ÃXZƒ=£_   u
+Hƒ=M`   uD‹%t`  A)ÜëD‹%``  H‹5‘_  H‹=º_  H-c`  èÁ  ƒ=7`   t\¾    ¿   è'  H‰ïI‰Åè»İÿÿL‰ïD‹%`  ‰Ş‰Á°.óª‹ÿ_  ¹   j AUH‹=c_  ™÷ùD‰á1ÒA‰ÁèÈ  L‰ïèKİÿÿë.‹Ï_  ¹   j ‰ŞD‹×_  H‹=,_  U™÷ùD‰á1ÒA‰Áè  H‹=_  A[H‰îA]èÍ  H‹5_  H‹=ú^  A‰ÅHîè´  ¹   ‰Æ‹n_  ™÷ùBl(ÿ)õD9åsDH‹5œ^  H‹=Å^  èÓ
+  ‹^_  4+¹   APA¹   º   H‹=^  j D@üè°
+  AYAZƒ=D^   t9H‹-×^  E1äH9-Å^  „`  ‹	_  D%_  H‰ï‰ŞD‰â)ÙèAıÿÿH‹mëÑHƒ=µ^   „0  H‹=8^  L%\  Ã^  L‰æèè  ©^  ‰ÅH‹l^  Hƒx tCH‹5Ö]  H‹=ÿ]  è
+  ‹€^  j ‰Ş¹   ATH‹=â]  ™D‹~^  ÷ù‰é1ÒA‰ÁèA  ^_L‹%^  ëL9%
+^  H‹=³]  t>‹-K^  H5Ñ  èd  I‹<$)İ‰î+5^  )Æè²úÿÿ‰ŞL‰ç1Ò‰ÁèjüÿÿM‹d$‰Ãë²M…ät_H-”  H‰îè$  H‹5(]  H‹=Q]  ×]  ‰ÃèW	  ‹Ê]  ¹   j ‹5Ñ]  D‹Î]  U™H‹=!]  ÷ù)Ş‰Ù1ÒA‰Áè†
+  ZYD‹¤]  D‹¡]  1É1ÒH‹5]  H‹=ï\  X[]A\A]é¦	  U1öH-©\  S1ÛRH‹=ö\  èÙÛÿÿH‹|İ HÿÃè¼ÚÿÿHƒûuí1ÛH‹=%]  H…ÿtH‹H…ÀtH‰ÇHƒÃ è“ÚÿÿëİèŒÚÿÿH‹=…\  è{  H‹=¡\  1öèBÜÿÿH‹=“\  X[]é£ÚÿÿÿÇATL%]  UH- ]  S…–   H‹Â\  H…Ût,¿ÿÿÿÿè÷ÿÿH=p  A¾4H‰ÅèoÛÿÿH…Àt	H‰-“\  ëÈH-º\  H…Û„   ¿ÿÿÿÿèàöÿÿH=4  ¾t H‰Ãè3ÛÿÿH…ÀumH‰W\  ëËH=  èÛÿÿH…ÀtI¿   è£öÿÿH‰3\  H‹,\  ¾t @„öuÍë%H=İ  èäÚÿÿH…Àu¿   ènöÿÿH‰ş[  H‰Ã¾t @„öuÑ[]A\ÃAUI‰õATUSH‰ûQ€> t4€; t-E1äC¶l% @„ít!èÂÛÿÿB¶#H‹ ‹9¨uIÿÄëÛHÿÃëÎ1ÛZH‰Ø[]A\A]ÃAWH5Â[  AVAUATE1äUSHì8   dH‹<%(   H‰¼$(   H|$(è%ÛÿÿH5  H‰Çè6ÛÿÿH‰ÅH…íto‹€Z  AD$9Ã}?ÿÃH‹=fZ  ‰hZ  HcÛH4İ    è ÜÿÿH‰IZ  H…ÀuH4İ    H=y  è  H‹)Z  H5³  1ÿJ‰,àIÿÄèÄÚÿÿH‰ÅëŒ1ÿE‰æH‰|$E…ätH‹ùY  H‹8èqØÿÿH‰D$H‹­Z  1öH‰5”Z  H‰5•Z  H…Û„f  H=ÅZ  E1äE1íE1ÿè7ØÿÿHÿÀH‰D$Hƒ; „ã   1ÒA9Ö~#H‹—Y  H‹;H‰T$H‹4Ğÿİ8  H‹T$H…Àu
+A9Öt
+é¦   HÿÂëÉE…öuH‹Z  H…Àt!H‰Xë"H‹T$H‹3H=FZ  ÿ 8  …ÀtÕëH‰óY  1ÉH‰CH‰KH‰ÚY  ëUH‹Y  H‹T$H‹3H‹8ÿh8  …ÀuM…ítI‰]ëH‰İ1ÒL‰kI‰İH‰SëM…ätI‰\$ëI‰ß1ÀL‰cI‰ÜH‰CHƒÃ éÿÿÿH…ít)Hƒ=uY   tH‹dY  H‰hH‰EëH‰-[Y  L‰-LY  M…ÿt)Hƒ=GY   tH‹6Y  L‰xI‰GëL‰=-Y  L‰%Y  H‹Y  H‰ğX  H‰ùX  èåõÿÿH‹„$(   dH+%(   tèdØÿÿHÄ8   []A\A]A^A_ÃAWAVAUATI‰üUH-Y  SH‰ïH‰óQè‚ÖÿÿHØH=ÿ  ‡¢   ƒ=ÄX   tH=ã7  ¹   H‰îó¥H‹¢X  º    H)ÂLt L<1ÀH…ÛJ|= L‰öHIÃH)Âè8×ÿÿH…Û~L‰÷L‰æH‰Ùó¤L‰=aX  èÁüÿÿHƒ=DX   u1ƒ=SX   t(H‰ï¹   H5j7  H)3X  ó¥Z[]A\A]A^A_é†üÿÿX[]A\A]A^A_ÃH…ÿt'SH‰ûH‹H…ÿtèÎÓÿÿH‹;H‹sèÔÿÿH‰ß[éiÕÿÿÃAWA‰÷¾X   AVE‰ÆAUA‰ÍATI‰ÔUH‰ı¿   SHƒìL‰L$èÈ  L‹L$D‰ñD‰êH‰ÃH‰hD‹D$PL‰æL‰H H‰ïD‰xL‰`D‰(D‰p‹D$P‰C(H‹D$XH‰C0è‚ØÿÿH‰ï1É1ÒH‰C8H‰Æè?ÖÿÿH‰ïE1É1ÉH‰C@A¸   º   H‰ÆèÕÿÿHƒÄH‰Ø[]A\A]A^A_ÃH…ÿtBATA‰ÔU‰õSH‰û‰7H‹w8‰WH…öt	H‹è¶×ÿÿH‹sH‹{D‰á‰êD‹C(è ØÿÿH‰C8[]A\ÃÃAWAVAUATUSHƒìH…ÿ„  H…ö„  I‰ÔH‰ûL4ÖA½   1íM9ì‚ğ   I‹VøH…Òtr‹sH‹{H‰T$èÖÿÿH‹T$H…ÀI‰ÇuH‹=5  H5  1ÀèŸ×ÿÿé£   H‰×H‰T$è½×ÿÿH‹T$H…ÀuSH‹=\5  H5†  1Àèn×ÿÿH‹{L‰şèRÒÿÿëi1ÀH=˜  è6  ¾(   ¿   è$  1ÒH‰PH‰P‹%    ¾(   ¿   H‰D$èı  A‹WA‰PH‹L$H‹SL‰xH‰HH‰H‰h H‰ÅIÿÅIƒîéÿÿÿH‰kPë1íHƒÄH‰è[]A\A]A^A_ÃH…ÿtSH‰ûH‹ èîÿÿÿH‰ß[éqıÿÿÃSH‰ûH‹w8H‹è$ÖÿÿH‹s@H‹{ègÓÿÿH‹{Pè½ÿÿÿH‰ß[éÕÒÿÿH…ö”ÀH…Ò”ÁÈu6H…ÿt1SI‰ğH‰ÓH‹w H‹W0H‹H‰ÙèÕÓÿÿ…ÀuH‰ŞH=›  [é%
+  [ÃÃAWAVAUATUSHƒìH…ÿtpH…ötkHƒùveH…Òt`H‰|$I‰öH‰Ï¾   H‰ÍI‰Ôèá
+  H‰ÃH…Àt=I‰ÅE1ÿK‹şH‹|$L‰îIƒÅèXÿÿÿC‹¼I‹UğIÿÇâÿÿÿ ÁáH	ÊI‰UğI9ïrËë1ÛHƒÄH‰Ø[]A\A]A^A_ÃH…ÿtH‰wPÃH…ÿtH‰wHÃH…ÿ„œ   H‹GHH…À„   AVA‰ÒAUATUSHƒìƒ|$@ tH‹PëH‹H‰ûA‰ôH‹w@H‹E‰ÎD‰ÅD‰T$A‰ÍèíÑÿÿE…öH‹S@H‹s8H‹{D‹D$t‰l$@HƒÄE‰éD‰á[]A\A]A^éÌÑÿÿÿÍEMÿD‰á‰l$@HƒÄ[]A\A]A^éÎÑÿÿÃH…ÿt6‰ĞSH‰òH‰ûH‹w8H‹QPAQA‰ÉAPH‹K@A‰Àè2ÑÿÿH‹{HƒÄ 1ö[éÒÒÿÿÃATUSHƒì dL‹$%(   L‰d$I‰ÌH…ÿt:H…öt5H‰û‰ÑH‰òH‹wH‹?L‰ÅLD$èrÓÿÿM…ät	¿D$A‰$H…ít‹C‰E H‹D$dH+%(   tètÒÿÿHƒÄ []A\ÃAWAVAUATA‰ÌUD‰ÍSH‰ûHƒìxH‹„$°   ‰t$‰T$8D‰D$,H‰D$0dL‹,%(   L‰l$hA‰õA	Õ…Ò  H…ÿ„Õ  D‰À	ÈtHƒ{H „²  E…ä„©  A½   Hƒ|$0 „—  Hƒ{P „Œ  E…íu%ƒ¼$¸    „œ   ‹„$¸   1ÉH‰L$‰D$é”   1Àƒ¼$¸    H‹SH”ÀH‹s@H‹{HÁàH‹èĞÿÿH‹S@H‹s8E‰áH‹{P‹D$4PD‹D$H‹L$èüÏÿÿXZA9ìsD‹l$Eåé  H‹K0H‹S A)ìH‹s8H‹{è Óÿÿl$H‰D$D‰d$ë1ÀÇD$ÿÿÿÿH‰D$H‹CPD‰íƒåƒ=äs   H‰D$ u@„ítH5C  H‰ßèÚ  ‰Ãs  ƒ=¸s   u@„ítH5ª  H‰ßè·  ‰œs  1Àƒ¼$¸    •ÀE1ÿE1äH‰D$HD‰|$(D‰|$PD‰|$<H‹D$01íE1ÉE1Ò‰l$@H‰D$H‹D$Š „À„ñ  ‰ÂH'  ÀêƒâD¶4E…ötrANÿH5ü  HcÑ"D¶à¸   A9Æ~&H‹|$Š„Òt[‰ÖƒæÀ@€ş€uPIÁäƒâ?HÿÀI	ÔëÕIüÿÿ ;L‰àHÁøHƒøt.HcÉH’  E1ÿ‹ˆI9Ä}%ëA¼ıÿ  A¿   A¾   ëA‰ÆA¼ıÿ  A¿   D‰d$TH‹kPH…í„ğ   ƒ|$( tXH‹t$E1ÀHL$`D‰òH‰ïD‰L$TD‰T$(è¶üÿÿD‹T$(‹`r  D‹L$TDĞ9D$rW‹D$D‰L$@DĞ‰D$<‹D$D)Ğ‰D$Pë:H‹uH‹{D‰L$\‹T$TD‰T$Xè6ÍÿÿD‹T$XD‹L$\…À‰D$(…wÿÿÿH‹m é^ÿÿÿ‹T$`B9D$s E…íuT$A¾   ë,D‰l$(D‹L$@E‰îë%H9l$ u'IcÖHT$E…ÿuEñA‰ÂE1öÇD$(   1íëE1öëÇD$(   E1ö‹D$(ƒğD	ğuH…íuE…ÿ…‘   E1ÛD‰\$(é
+şÿÿE1öE…Étuë1íE…É„  E1ÿE1ö1íE…ítQH‹D$ H‹t$HD‰T$@H‹PH‰Á‹D$,HÁæ+AHsHÑèAPAQ‹L$HL‹L$@H‹|$(D‹L$èËÿÿAYAZD‹T$@DT$D)T$E…ÿu
+ëUE1öE…Éu‘E…ít:‹D$9Îp  s<‹„$¸   H‰ßE1ÉPH·  PD‹D$<‹L$‹T$H‹t$èeûÿÿ^_‹˜p  D$)D$E‰ñE…õt?‹„$¸   E1ÉH‰ßPHé  PD‹D$<‹L$`‹T$H‹t$Lè!ûÿÿZYHƒ|$ …  é  H‹D$€8 „ì  Aƒá…â  H…ítE1öD‰t$(H‹D$H‰l$ H‰D$0é›üÿÿD‰àHn  D‰d$0ÁèD1àiÀ­ªğ!‰ÂÁê1ÂiÒ—-ZÓ‰ĞÁè1ĞÁèA‰Çƒà‹AƒçL9à„p  Áê‰Ğ‰T$0ƒà‹L9à„X  èkÊÿÿD‰æH‰ÇI‰ÆèÉÿÿH‹CPHƒx uH=  1Àèh  H‹CPH‹xèwÉÿÿL‰òH5&  H‰ÅH‰Çè¢ÎÿÿH‰ïº   H5  è^ÌÿÿH‰î1Ò1ÿè²ÍÿÿH‰ïèÊÍÿÿ‹sH‹{H‰êHL$dè&ËÿÿL‰÷H‰D$@è™ÌÿÿH‰ïè±ÈÿÿH‹D$@H‹l$ H…À„ÚşÿÿH‹{H‰Æè2ÍÿÿI‰ÆH…ÀuH‹5Ã+  H=¦  1íèËÿÿëV¾(   ¿   è¥  H‹{D‰âL‰öL‰pH‰Å1ÀH‰EA‹FAH‰} ‰EèºÉÿÿ…ÀtH‹CPH‰ÂH‹@ H…ÀuôH‰j éYşÿÿH‰ïè0ôÿÿHnl  D‰úƒ< t	D‹|$0AƒçF‰$¸H‹kPé+şÿÿHƒ|$ t
+H‹|$èÉÿÿ1ÀE…íED$‰D$D‹l$Dl$ëE1íëE1íH…ÿ…2ùÿÿH‹D$hdH+%(   tè-ËÿÿHƒÄxD‰è[]A\A]A^A_Ã1ÀH…ÿt)HƒP tH…ötPE1ÉE1À1Éj 1ÒV1öèˆøÿÿHƒÄÃ1ÀÃÃS1À‰ÓH…ÿt)HƒP t"H…öt…ÒtR1É1ÒE1ÉVE1À1öèRøÿÿZYë1À9ØGÃ[ÃATUSH‰ûH…ÿt1A‰ô¿   ¾   èC  H‰ÅH…ÀuH‰ëëH‹{D‰æè	ÇÿÿH‰E ëéH‰Ø[]A\ÃH…ötSH‰óH‹H‹6èÇÿÿH‰ß[émÈÿÿÃUSH‰ûHìØ   H‰t$(H‰T$0H‰L$8L‰D$@L‰L$H„Àt7)D$P)L$`)T$p)œ$€   )¤$   )¬$    )´$°   )¼$À   dH‹%(   H‰D$1Àè—ÉÿÿH‹=€)  H‰âH‰Ş‹(H„$ğ   Ç$   H‰D$HD$ ÇD$0   H‰D$è]Çÿÿ€; t.H‰ßèàÇÿÿ€|ÿ:u‰ïèbÈÿÿH‹=+)  H55	  H‰Â1Àè:ËÿÿH‹5)  ¿
+   èYÇÿÿ¿   è_ÆÿÿQè	ÊÿÿH…ÀuH=	  èìşÿÿZÃ  óúHƒìHƒÄÃ                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         cannot realloc %zu bytes: strdup: cannot grab keyboard < > cannot grab focus   -v dmenu-5.4 -b -f -i -P -r usage: dmenu [-bfiPrv] [-l lines] [-p prompt] [-fn font] [-m monitor]
+             [-nb color] [-nf color] [-sb color] [-sf color] [-w windowid] -l -m -p -fn -nb -nf -sb -sf -w warning: no locale support
+ cannot open display could not get embedding window attributes: 0x%lx * dmenu.font dmenu.color0 dmenu.color4 no fonts could be loaded. dmenu CLIPBOARD UTF8_STRING XOpenIM failed: could not open input device focusWindow clientWindow inputStyle #bbbbbb #222222 #eeeeee #005577 #000000 #00ffff monospace:size=10 NotoColorEmoji:pixelsize=8:antialias=true:autohint=true error, cannot load font from name: '%s'
+ error, cannot parse font name to pattern: '%s'
+ no font specified. error, cannot allocate color '%s' ... the first font in the cache must be loaded from a font string. charset scalable error, cannot load font from pattern.
+  %s calloc:    yÎÿÿÏÿÿÍÏÿÿÏÿÿÏÿÿÏÿÿÏÿÿQÓÿÿÏÿÿÏÿÿÓÿÿÏÿÿÏÿÿëÙÿÿÏÿÿÿÒÿÿiÔÿÿ?Ïÿÿ?ÏÿÿiÔÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?ÏÿÿoÕÿÿ?ÏÿÿÉÕÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?ÏÿÿñÕÿÿßÓÿÿğÓÿÿÔÿÿ%Ôÿÿ6ÔÿÿğÓÿÿGÔÿÿXÔÿÿiÔÿÿ¦Ôÿÿ?ÏÿÿiÔÿÿ„Ôÿÿ?Ïÿÿ•Ôÿÿ?Ïÿÿ?Ïÿÿ?Ïÿÿ?ÏÿÿÂÔÿÿ?Ïÿÿ‹Óÿÿ?ÏÿÿoÕÿÿçÔÿÿÎÿÿÎÿÿÎÿÿîÔÿÿ1ÕÿÿÕÓÿÿÎÿÿBÕÿÿSÕÿÿÄÓÿÿ“ÖÿÿĞÖÿÿo×ÿÿ¦×ÿÿ×ÿÿ×ÿÿíÕÿÿëÍÿÿ4Òÿÿ4Òÿÿ4Òÿÿ4Òÿÿ4Òÿÿ4Òÿÿ4ÒÿÿUÖÿÿwÖÿÿ´ÖÿÿS×ÿÿŠ×ÿÿşÖÿÿõÖÿÿÑÕÿÿ4Òÿÿ4Òÿÿ|Õÿÿ            ÿ   à   ÿ   à   ÿ   à               €                              ï¿½ ;(  $   \ºÿÿ\  LÀÿÿŒ  <ØÿÿD  5Ùÿÿ„  lÙÿÿ˜  ÉÚÿÿä  tÛÿÿ  •Ûÿÿ(  ›Üÿÿ`  :İÿÿˆ  »İÿÿÈ  iáÿÿT  éáÿÿ|  àâÿÿ¨  1ãÿÿà  Úåÿÿ,  ·æÿÿL  äæÿÿh  çÿÿ°  æçÿÿà  +éÿÿ,  GéÿÿH  wéÿÿd  ¾éÿÿˆ  UêÿÿĞ  _êÿÿä  iêÿÿø  ëÿÿX  Këÿÿ„  Áëÿÿ´  óÿÿD  Bóÿÿd  |óÿÿŒ  Áóÿÿ¸  àóÿÿÔ  İôÿÿô         zR x        ğÖÿÿ&    D    $   4   ø¸ÿÿğ   FJw€ ?;*3$"       \   ©×ÿÿ7       H   p   Ì×ÿÿ]   BDB B(ŒA0†A8ƒDpB8A0A(B BBB   $   ¼   İØÿÿ«    A†AƒD@¢AA   ä   `Ùÿÿ!    Aƒ_   4      eÙÿÿ   BBŒA †A(ƒA0ø(A ABB$   8  3ÚÿÿŸ    A†AƒIP‘AA<   `  ªÚÿÿ    BEŒD †C(ƒD0|8I@c(A ABB   ˆ      ëÚÿÿ®   BBŒA †A(ƒC0d8P@M8B0e8M@d8A0‚
+8B@aM8Q@Y8E0]8T@K8B08I@^8A0“8N@Y8A0a(A ABB$   ,  Şÿÿ€    A†JƒC kAA(   T  eŞÿÿ÷    DŒH†H ƒßAB  4   €  0ßÿÿQ    BEŒA †A(ƒD0z(D ABB H   ¸  Ißÿÿ©   BIB B(ŒD0†A8ƒGğ@ƒ8A0A(B BBB  \     ¦áÿÿİ    BBB B(ŒD0†H8ƒG@§
+8A0A(B BBBEA8A0A(B BBB¼   d  ¸»ÿÿğ   BBE H(ŒA0†A8ƒG°f¸HÀn¸B°Ü¸WÀBÈBĞS°Ö¸EÀFÈBĞAØBàQ°O¸ZÀo¸A°Ë¸MÀNÈFĞDØAàI°”8F0A(B BBB     $  cáÿÿ-    FƒaÃ  D   @  táÿÿº    BJE E(ŒD0†I8ƒDP…8D0A(B BBB,   ˆ  æáÿÿH    GŒD†C ƒuABAÃÆÌ   H   ¸  şáÿÿE   BBB B(ŒA0†A8ƒDP)8D0A(B BBB        ÷âÿÿ    FƒPÃ        ÷âÿÿ0    Aƒj       <  ãÿÿG    Vƒi
+ÃEAAÃ  D   `  .ãÿÿ—    BBB B(ŒA0†A8ƒDP{8D0A(B BBB   ¨  }ãÿÿ
+          ¼  sãÿÿ
+       \   Ğ  iãÿÿ¦    XEB ŒA(†A0ƒD@O
+0GÃ(AÆ BÌBÍBÎEQ0AÃ(AÆ BÌBÍBÎ (   0  ¯ãÿÿ<    HƒOA B(E0TCÃ   ,   \  ¿ãÿÿv    BŒA†A ƒD@i AABŒ   Œ  äÿÿP   BBB B(ŒD0†D8ƒG°Õ¸EÀO¸A°¸BÀ]¸B°}¸HÀW¸A°d¸HÀW¸A°a8D0A(B BBB        Åêÿÿ1    TJC K   $   <  Öêÿÿ:    AƒZH KAJ   (   d  èêÿÿE    BŒA†A ƒ}AB        ëÿÿ    FƒSÃ     ¬  ëÿÿı    A†AƒJğ    Ì  áëÿÿ    AW              GNU                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   ğ>       >             Y             e             v             ‰             •             ¥                            ¼Z             x}                           €}                    õşÿo    Ğ             Ğ             ø      
+       Ú                                          è             Ğ                           È             Ğ             ø      	              ûÿÿo           şÿÿo    €      ÿÿÿo           ğÿÿo    ª      ùÿÿo                                                                                                                                           ˆ}                      6       F       V       f       v       †       –       ¦       ¶       Æ       Ö       æ       ö       !      !      &!      6!      F!      V!      f!      v!      †!      –!      ¦!      ¶!      Æ!      Ö!      æ!      ö!      "      "      &"      6"      F"      V"      f"      v"      †"      –"      ¦"      ¶"      Æ"      Ö"      æ"      ö"      #      #      &#      6#      F#      V#      f#      v#      †#      –#      ¦#      ¶#      Æ#      Ö#      æ#      ö#      $      $      &$      6$      F$      V$      f$      v$      †$      –$      ¦$      ¶$      Æ$      Ö$      æ$      ö$      %      %      &%      6%      F%      V%      f%      v%      †%      –%      ¦%      ¶%      Æ%      Ö%      æ%      ö%      &                              ƒ         ÿÿÿÿ                                        .b      6b      >b      Fb      Nb      Vb      ^b      pb      GCC: (GNU) 15.2.1 20250813                                  ñÿ                	     ù>      7            ¤             ë    À¤                   0?      ]      #      ¤             *     Ì£             0     ¨¤             7     ˆ¤             =     @      «       J     ¸¤             P     8¤             T     8A      !       `     ¤             d     œ¤             j     YA            v     ´¤             y     °¤             |     ¤¤             „     h¤             ‰     `¤                  p¤             “     _B      Ÿ       b     ¤                  şB             ¦     X¤             ~    à£             ª     C      ®      ³     ¬¤             ¶     Ğ£             ½     €¤             Å     -G      €       Í     ­G      ÷       Ú     Te             é     ¤H      Q       +    õH      ©      ò     È£             ù     À£                  x¤             	    ƒ                  ƒ                 K      İ       !    ˜¤             1    Àƒ              8    ƒ             ?    ƒ             C    pƒ             I    @ƒ      0       P    P¤             W    0¤             \    (¤             f    ¤             m     ¤             s    ø£             x    `e                 H¤             „    @¤             ‰    ¤                ñÿ                “    {L      -           ÄÆ             ¯    ÀÆ             ¿    Àe             É     e              Ğ    e             ß    €e             ê    ÀÄ             ö   ñÿ                     ñÿ                ı     Äe                  è              &    ˆ}              é      ƒ              /                     9                     J                     b                     s                     ˆ                     š                                           ¬                     í     >      &       ¹                     Ì    ‚O      —       Û                     î                      J                     ı                                          %                     2   ¼Z              8    ÕX      1       M                     _                     r                     †                     ˜                     «                     ¹                     Ç                     ×    ¨L      º       â                     ò                     ÿ                                           0                     D     `             S                     c                     q                     ƒ                                          ¡                     °                     º                     Í                      ç     ƒ              ô                         ÓP      <       
+    ªM      E                           5  "                   P                     _                     n    O      0       w    #P      
+       …    €ƒ             —                     Ÿ                     ®                     ¹                     Æ   €ƒ              Ò                     ç    …Q      P      ğ                                              Y      :       1   ƒ              >    bM      H       I                     [                     n                         -P      ¦       ˆ                     ˜                     §                     ¹                     Í                     à                     ê                     ø                                              …Y             !                     >                     Q    €ƒ              ]                     n                     t                     Œ                     §                     ·                     Ê    ïN             Û                     ï    ¡Z             ÷    Q      v                                                 .                     A                     I                     \                     r                                                                ³                     Æ    ÈÆ              Ë                     ×                     å                     ó                     	                     	                     *	    P      
+       9	    ;O      G       H	     ƒ             [	                     n	                     z	                     	                     	                     ±	                     Ç	                     ×	    €ƒ              Ş	                     ì	                                          ÷	    @Y      E       
+                     
+                     1
+                     <
+    ¤Y      ı       @
+                     L
+    &      ğ      Q
+                   W
+                      dmenu.c nextrune cursor readstdin passwd lines inputw items grabkeyboard embed dpy textw_clamp drw lrpad calcoffsets bh mw promptw curr next prev grabfocus drawitem sel drawmenu mh prompt matches cleanup movewordedge worddelimiters cistrstr tokn.2 tokv.1 matchend fstrstr fstrncmp insert reject_no_match last.0 topbar mon fonts colors screen root parentwin visual depth cmap alphas clip utf8 xic drw.c xfont_free ellipsis_width.6 invalid_width.5 invalid.4 lens.2 leading_mask.1 overlong.0 nomatches.3 util.c __GNU_EH_FRAME_HDR _GLOBAL_OFFSET_TABLE_ _DYNAMIC XCreateIC FcCharSetAddChar XRenderFindVisualFormat FcPatternDestroy XineramaQueryScreens XCreateFontCursor XFree XFreeCursor XftFontClose FcPatternDuplicate drw_scm_create isatty@GLIBC_2.2.5 __gmon_start__ XResourceManagerString exit@GLIBC_2.2.5 XRaiseWindow _fini drw_fontset_getwidth XConvertSelection XGetWindowProperty strncmp@GLIBC_2.2.5 XftDrawStringUtf8 XrmDestroyDatabase XSetClassHint XCreateWindow FcCharSetCreate drw_create XCreateColormap XOpenDisplay _ITM_deregisterTMCloneTable vfprintf@GLIBC_2.2.5 strnlen@GLIBC_2.2.5 _IO_stdin_used XSupportsLocale XftCharExists fputc@GLIBC_2.2.5 XFilterEvent free@GLIBC_2.2.5 XftDrawDestroy XCopyArea strlen@GLIBC_2.2.5 _ITM_registerTMCloneTable __data_start XCloseDisplay drw_map drw_fontset_create __ctype_b_loc@GLIBC_2.3 __cxa_finalize@GLIBC_2.2.5 XSetForeground XFillRectangle drw_free drw_setscheme stdin@GLIBC_2.2.5 XFreeGC XDrawRectangle XNextEvent XftFontMatch __TMC_END__ strerror@GLIBC_2.2.5 drw_text strstr@GLIBC_2.2.5 XSetLineAttributes drw_fontset_getwidth_clamp __dso_handle drw_resize fputs@GLIBC_2.2.5 strtol@GLIBC_2.2.5 atoi@GLIBC_2.2.5 drw_rect XUngrabKeyboard XGetInputFocus XftColorAllocName memmove@GLIBC_2.2.5 strchr@GLIBC_2.2.5 XCreateGC XrmInitialize XSelectInput XSetInputFocus drw_cur_free __errno_location@GLIBC_2.2.5 strdup@GLIBC_2.2.5 __bss_start FcPatternAddBool XSync strncasecmp@GLIBC_2.2.5 __stack_chk_fail@GLIBC_2.4 XftFontOpenName strcmp@GLIBC_2.2.5 drw_fontset_free getline@GLIBC_2.2.5 ecalloc drw_font_getexts XrmGetStringDatabase FcCharSetDestroy strcpy@GLIBC_2.2.5 XOpenIM strtok@GLIBC_2.2.5 nanosleep@GLIBC_2.2.5 __ctype_tolower_loc@GLIBC_2.3 XmbLookupString calloc@GLIBC_2.2.5 XftTextExtentsUtf8 _end XInternAtom XGrabKeyboard XQueryPointer XftFontOpenPattern XGetVisualInfo XGetWindowAttributes drw_setfontset drw_clr_create stderr@GLIBC_2.2.5 FcConfigSubstitute XFreePixmap FcDefaultSubstitute XrmGetResource realloc@GLIBC_2.2.5 setlocale@GLIBC_2.2.5 XReparentWindow _edata XCreatePixmap XMapRaised drw_cur_create XftDrawCreate __libc_start_main@GLIBC_2.34 XQueryTree die FcNameParse main _init FcPatternAddCharSet  .symtab .strtab .shstrtab .note.gnu.property .note.gnu.build-id .interp .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn .rela.plt .init .text .fini .rodata .eh_frame_hdr .eh_frame .note.ABI-tag .init_array .fini_array .dynamic .got .got.plt .data .bss .comment                                                                                     P      P      @                              .                         $                              A             ´      ´                                    I   öÿÿo       Ğ      Ğ      (                             S             ø      ø      Ø	                          [             Ğ      Ğ      Ú                             c   ÿÿÿo       ª      ª      Ò                            p   şÿÿo       €      €      P                                         Ğ      Ğ      ø                           ‰      B       È      È      Ğ                          “                                                                                        ğ                            ™             &      &      ª4                             Ÿ             ¼Z      ¼Z                                    ¥              `       `      Ä                              ­             Äe      Äe      ,                             »             ğf      ğf      ä                             Å             Ôn      Ôn                                     Ó             x}      x}                                   ß             €}      €}                                   ë             ˆ}      ˆ}      0                           ô             ¸      ¸      0                             ù             è      è                                               ƒ       ƒ      €                                           €ƒ      €ƒ      HC                                   0               €ƒ                                                          ƒ      €         I                 	                       —      k
+                                                   ‹¡                                   
+
+
+=== ./stest ===
+ELF          >    €      @       ˜8          @ 8  @         @       @       @                                ´      ´      ´                                                         `
+      `
+                                        õ      õ                                           ˜      ˜                   €-      €=      €=            0                   -      =      =      0      0                   P      P      P      @       @                                      $       $                    x!      x!      x!                             Såtd   P      P      P      @       @              Påtd   \       \       \       4       4              Qåtd                                                  Råtd   €-      €=      €=      €      €                0      GNU € À           À           À                   GNU `’p‰KéÈÅ~"êê9Ú¬•? /lib64/ld-linux-x86-64.so.2                €         fUa9ò‹                        F                                             [                      }                                             x                      ,                       Ò                      ´   "                   Ê                      Ã                      g                      ‹                      ‚                      Ú                      O                      `                      ¬                      “                      P                      U      @             ¥     À@              _ITM_deregisterTMCloneTable __gmon_start__ _ITM_registerTMCloneTable snprintf lstat stdin puts perror __stack_chk_fail free exit closedir getline __libc_start_main stderr fprintf __cxa_finalize strchr readdir opendir access libX11.so.6 libXinerama.so.1 libfontconfig.so.1 libXft.so.2 libXrender.so.1 libc.so.6 GLIBC_2.34 GLIBC_2.33 GLIBC_2.4 GLIBC_2.2.5                                  -         ´‘–   7     ³‘–   B     ii   M     ui	   W      €=             p      ˆ=                    €@             €@      À?                    È?                    Ğ?                    Ø?         	           à?                     @                    À@                     @                    @                    @                    @                     @                    (@         
+           0@                    8@                    @@                    H@                    P@                    X@                    `@                    h@                    p@                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    óúHƒìH‹±/  H…ÀtÿĞHƒÄÃ     ÿ5Ê/  ÿ%Ì/  @ ÿ%Ê/  h    éàÿÿÿÿ%Â/  h   éĞÿÿÿÿ%º/  h   éÀÿÿÿÿ%²/  h   é°ÿÿÿÿ%ª/  h   é ÿÿÿÿ%¢/  h   éÿÿÿÿ%š/  h   é€ÿÿÿÿ%’/  h   épÿÿÿÿ%Š/  h   é`ÿÿÿÿ%‚/  h	   éPÿÿÿÿ%z/  h
+   é@ÿÿÿÿ%r/  h   é0ÿÿÿÿ%j/  h   é ÿÿÿÿ%b/  h   éÿÿÿÿ%Z/  h   é ÿÿÿAWAVAUL-1  ATDgÿUHnSHì(  dH‹%(   H‰„$  1À1ÀH‰D$H‰D$H‹H‰w/  H‹} H…ÿ„  €?-…ù   ŠG„À„î   <-u€ uHƒÅAÿÌéØ   HÿÇI‰ï1ÀH‰} Š„Ò•Áƒğ„Á„®   I9ï…¥   D¾òAF’ƒøwc€ uI‹_H…Ûuè‘  H_ëAÿÌIƒÇH5¤/  €únuH5ø.  H‰ßAƒîaèüşÿÿMcö…À”À¶ÀC‰Dµ u¸   ë0H‰ßè»şÿÿëïD‰öH=  èJşÿÿH…Àt˜Aƒîa1ÀMcöCÇDµ    I‹HyI‰?é@ÿÿÿAÿÌIoéñşÿÿE…äutH‹.  H|$Ht$èşÿÿH‹|$H…À~€|ÿ
+uÆDÿ H‹|$H‰şèê  ëÅè£ıÿÿé   H‹} è¥ıÿÿI‰ÅH…ÀtbL‰ïè¥ıÿÿH…ÀuL‰ïèØıÿÿHƒÅAÿÌtRƒ=t/   t;ëÆHXH‹M 1À¾   I‰ØH?  H|$èıÿÿ=ÿ  w­H‰ŞH|$èm  ëH‹} H‰şè_  ë¥1Àƒ=\/   ”ÀH‹”$  dH+%(   tè9ıÿÿHÄ(  []A\A]A^A_Ã€    óú1íI‰Ñ^H‰âHƒäğPTE1À1ÉH=ıÿÿÿ;,  ôf.„     H=Ñ,  HÊ,  H9øtH‹ş+  H…Àt	ÿà€    Ã€    H=¡,  H5š,  H)şH‰ğHÁî?HÁøHÆHÑştH‹Å+  H…ÀtÿàfD  Ã€    óú€=,   u3UHƒ=¢+   H‰åtH‹=>,  ÿ+  ècÿÿÿÆt,  ]Ãf.„     Ã@ ff.„     óúégÿÿÿPH‹=?,  H5|  1ÀH‹O,  èjüÿÿ¿   è°ûÿÿUSH‰ûHì8  dH‹,%(   H‰¬$(  H‰õHt$èFüÿÿ…Àt1ÀéÆ  ƒ=d-   u€} .têƒ=Y-   t‹D$ % ğ  = `  uÑƒ=D-   t‹D$ % ğ  =    u¸ƒ=/-   t‹D$ % ğ  = @  uŸƒ=-   uƒ=-   t)ë1öH‰ßèƒûÿÿ…Àtçéxÿÿÿ‹D$ % ğ  = €  …dÿÿÿƒ=ç,   töD$!„Pÿÿÿƒ=×,   uƒ=æ,   tEë1H´$˜   H‰ßè>ûÿÿ…À…$ÿÿÿ‹„$°   % ğ  =    …ÿÿÿëÄH‹+  H9D$`ùşÿÿƒ=œ,   tH‹,  H9D$`Şşÿÿƒ=…,   t‹D$ % ğ  =   …Áşÿÿƒ=p,   uƒ=k,   t$ë¾   H‰ßè¢úÿÿ…Àtäé—şÿÿHƒ|$8 ‹şÿÿƒ=F,   töD$!„wşÿÿƒ=:,   u%ƒ=5,   ¸   t-¾   H‰ßèUúÿÿ…À”À¶Àë¾   H‰ßè>úÿÿ…ÀtÊé3şÿÿ9ó+  t"ƒ=Ö+   t1ÿèùÿÿÇë+     H‰ïè{ùÿÿH‹„$(  dH+%(   tèÃùÿÿHÄ8  []Ã óúHƒìHƒÄÃ                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             usage: %s [-abcdefghlpqrsuvwx] [-n file] [-o file] [file...]
+ abcdefghlpqrsuvwx %s/%s   ;0      Äïÿÿd   ÄğÿÿÌ   $óÿÿL   ôÿÿŒ   Dôÿÿ           zR x        Ğòÿÿ&    D    $   4   Xïÿÿ    FJw€ ?;*3$"       \   ‰óÿÿ'    A(   p   œóÿÿG   A†AƒJĞ8AA  H   œ   ğïÿÿY   BBB I(ŒE0†E8ƒGà .8A0A(B BBB               GNU                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       p                    á              í              ş                                        -                           è             €=                           ˆ=                    õşÿo    Ğ                           ø      
+       c                                          è?             h                           ø                          ğ       	              ûÿÿo           şÿÿo    ¸      ÿÿÿo           ğÿÿo    „      ùÿÿo                                                                                                                                   =                      6      F      V      f      v      †      –      ¦      ¶      Æ      Ö      æ      ö                          €@      GCC: (GNU) 15.2.1 20250813                                  ñÿ                	     y      '                   G           @B      h             A                   A             !     ¨B                  ñÿ                '      \               :     è?              P     =              ı      x@              Y                          €      &       n                       }                                            Ÿ    è              ¥                       Á                    Ğ                      á                       û     x@                                     "                   7                     K     @             ]   ˆ@              i   €@              v    à@             |                          @              ›                     ¶                     Ê    °B              Ï                     ä    À@             ÷                     
+                                          .    ˆ@              5                     I                                          f           Y      k                   stest.c usage test flag new old match __GNU_EH_FRAME_HDR _GLOBAL_OFFSET_TABLE_ _DYNAMIC snprintf@GLIBC_2.2.5 __gmon_start__ puts@GLIBC_2.2.5 exit@GLIBC_2.2.5 _fini _ITM_deregisterTMCloneTable _IO_stdin_used free@GLIBC_2.2.5 _ITM_registerTMCloneTable __data_start opendir@GLIBC_2.2.5 __cxa_finalize@GLIBC_2.2.5 readdir@GLIBC_2.2.5 stdin@GLIBC_2.2.5 __TMC_END__ __dso_handle argv0 strchr@GLIBC_2.2.5 __bss_start __stack_chk_fail@GLIBC_2.4 getline@GLIBC_2.2.5 _end closedir@GLIBC_2.2.5 stderr@GLIBC_2.2.5 access@GLIBC_2.2.5 lstat@GLIBC_2.33 perror@GLIBC_2.2.5 _edata fprintf@GLIBC_2.2.5 __libc_start_main@GLIBC_2.34 main _init  .symtab .strtab .shstrtab .note.gnu.property .note.gnu.build-id .interp .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn .rela.plt .init .text .fini .rodata .eh_frame_hdr .eh_frame .note.ABI-tag .init_array .fini_array .dynamic .got .got.plt .data .bss .comment                                                                               P      P      @                              .                         $                              A             ´      ´                                    I   öÿÿo       Ğ      Ğ      (                             S             ø      ø      (                          [                           c                             c   ÿÿÿo       „      „      .                            p   şÿÿo       ¸      ¸      P                                                     ğ                            ‰      B       ø      ø      h                          “                                                                                                                 ™                           Ç                             Ÿ             è      è                                    ¥                             Z                              ­             \       \       4                              »                           è                              Å             x!      x!                                     Ó             €=      €-                                   ß             ˆ=      ˆ-                                   ë             =      -      0                           ô             À?      À/      (                             ù             è?      è/                                               x@      x0                                                 @      ˆ0                                         0               ˆ0                                                         ¨0      h                          	                      5      q                                                   7                                   
+
+
+=== ./drw.c ===
+/* See LICENSE file for copyright and license details. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <X11/Xlib.h>
+#include <X11/Xft/Xft.h>
+
+#include "drw.h"
+#include "util.h"
+
+#define UTF_INVALID 0xFFFD
+
+static int
+utf8decode(const char *s_in, long *u, int *err)
+{
+	static const unsigned char lens[] = {
+		/* 0XXXX */ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+		/* 10XXX */ 0, 0, 0, 0, 0, 0, 0, 0,  /* invalid */
+		/* 110XX */ 2, 2, 2, 2,
+		/* 1110X */ 3, 3,
+		/* 11110 */ 4,
+		/* 11111 */ 0,  /* invalid */
+	};
+	static const unsigned char leading_mask[] = { 0x7F, 0x1F, 0x0F, 0x07 };
+	static const unsigned int overlong[] = { 0x0, 0x80, 0x0800, 0x10000 };
+
+	const unsigned char *s = (const unsigned char *)s_in;
+	int len = lens[*s >> 3];
+	*u = UTF_INVALID;
+	*err = 1;
+	if (len == 0)
+		return 1;
+
+	long cp = s[0] & leading_mask[len - 1];
+	for (int i = 1; i < len; ++i) {
+		if (s[i] == '\0' || (s[i] & 0xC0) != 0x80)
+			return i;
+		cp = (cp << 6) | (s[i] & 0x3F);
+	}
+	/* out of range, surrogate, overlong encoding */
+	if (cp > 0x10FFFF || (cp >> 11) == 0x1B || cp < overlong[len - 1])
+		return len;
+
+	*err = 0;
+	*u = cp;
+	return len;
+}
+
+Drw *
+drw_create(Display *dpy, int screen, Window root, unsigned int w, unsigned int h, Visual *visual, unsigned int depth, Colormap cmap)
+{
+	Drw *drw = ecalloc(1, sizeof(Drw));
+
+	drw->dpy = dpy;
+	drw->screen = screen;
+	drw->root = root;
+	drw->w = w;
+	drw->h = h;
+	drw->visual = visual;
+	drw->depth = depth;
+	drw->cmap = cmap;
+	drw->drawable = XCreatePixmap(dpy, root, w, h, depth);
+	drw->gc = XCreateGC(dpy, drw->drawable, 0, NULL);
+	XSetLineAttributes(dpy, drw->gc, 1, LineSolid, CapButt, JoinMiter);
+
+	return drw;
+}
+
+void
+drw_resize(Drw *drw, unsigned int w, unsigned int h)
+{
+	if (!drw)
+		return;
+
+	drw->w = w;
+	drw->h = h;
+	if (drw->drawable)
+		XFreePixmap(drw->dpy, drw->drawable);
+	drw->drawable = XCreatePixmap(drw->dpy, drw->root, w, h, drw->depth);
+}
+
+void
+drw_free(Drw *drw)
+{
+	XFreePixmap(drw->dpy, drw->drawable);
+	XFreeGC(drw->dpy, drw->gc);
+	drw_fontset_free(drw->fonts);
+	free(drw);
+}
+
+/* This function is an implementation detail. Library users should use
+ * drw_fontset_create instead.
+ */
+static Fnt *
+xfont_create(Drw *drw, const char *fontname, FcPattern *fontpattern)
+{
+	Fnt *font;
+	XftFont *xfont = NULL;
+	FcPattern *pattern = NULL;
+
+	if (fontname) {
+		if (!(xfont = XftFontOpenName(drw->dpy, drw->screen, fontname))) {
+			fprintf(stderr, "error, cannot load font from name: '%s'\n", fontname);
+			return NULL;
+		}
+		if (!(pattern = FcNameParse((FcChar8 *) fontname))) {
+			fprintf(stderr, "error, cannot parse font name to pattern: '%s'\n", fontname);
+			XftFontClose(drw->dpy, xfont);
+			return NULL;
+		}
+	} else if (fontpattern) {
+		if (!(xfont = XftFontOpenPattern(drw->dpy, fontpattern))) {
+			fprintf(stderr, "error, cannot load font from pattern.\n");
+			return NULL;
+		}
+	} else {
+		die("no font specified.");
+	}
+
+	font = ecalloc(1, sizeof(Fnt));
+	font->xfont = xfont;
+	font->pattern = pattern;
+	font->h = xfont->ascent + xfont->descent;
+	font->dpy = drw->dpy;
+
+	return font;
+}
+
+static void
+xfont_free(Fnt *font)
+{
+	if (!font)
+		return;
+	if (font->pattern)
+		FcPatternDestroy(font->pattern);
+	XftFontClose(font->dpy, font->xfont);
+	free(font);
+}
+
+Fnt*
+drw_fontset_create(Drw* drw, const char *fonts[], size_t fontcount)
+{
+	Fnt *cur, *ret = NULL;
+	size_t i;
+
+	if (!drw || !fonts)
+		return NULL;
+
+	for (i = 1; i <= fontcount; i++) {
+		if ((cur = xfont_create(drw, fonts[fontcount - i], NULL))) {
+			cur->next = ret;
+			ret = cur;
+		}
+	}
+	return (drw->fonts = ret);
+}
+
+void
+drw_fontset_free(Fnt *font)
+{
+	if (font) {
+		drw_fontset_free(font->next);
+		xfont_free(font);
+	}
+}
+
+void
+drw_clr_create(Drw *drw, Clr *dest, const char *clrname)
+{
+	if (!drw || !dest || !clrname)
+		return;
+
+	if (!XftColorAllocName(drw->dpy, drw->visual, drw->cmap,
+	                       clrname, dest))
+		die("error, cannot allocate color '%s'", clrname);
+}
+
+/* Wrapper to create color schemes. The caller has to call free(3) on the
+ * returned color scheme when done using it. */
+Clr *
+drw_scm_create(Drw *drw, const char *clrnames[], const unsigned int *alphas, size_t clrcount)
+{
+	size_t i;
+	Clr *ret;
+
+	/* need at least two colors for a scheme */
+	if (!drw || !clrnames || clrcount < 2 || !alphas || !(ret = ecalloc(clrcount, sizeof(XftColor))))
+		return NULL;
+
+	for (i = 0; i < clrcount; i++) {
+		drw_clr_create(drw, &ret[i], clrnames[i]);
+		ret[i].pixel = (ret[i].pixel & 0x00ffffffU) | (alphas[i] << 24);
+	}
+	return ret;
+}
+
+void
+drw_setfontset(Drw *drw, Fnt *set)
+{
+	if (drw)
+		drw->fonts = set;
+}
+
+void
+drw_setscheme(Drw *drw, Clr *scm)
+{
+	if (drw)
+		drw->scheme = scm;
+}
+
+void
+drw_rect(Drw *drw, int x, int y, unsigned int w, unsigned int h, int filled, int invert)
+{
+	if (!drw || !drw->scheme)
+		return;
+	XSetForeground(drw->dpy, drw->gc, invert ? drw->scheme[ColBg].pixel : drw->scheme[ColFg].pixel);
+	if (filled)
+		XFillRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w, h);
+	else
+		XDrawRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w - 1, h - 1);
+}
+
+int
+drw_text(Drw *drw, int x, int y, unsigned int w, unsigned int h, unsigned int lpad, const char *text, int invert)
+{
+	int ty, ellipsis_x = 0;
+	unsigned int tmpw, ew, ellipsis_w = 0, ellipsis_len, hash, h0, h1;
+	XftDraw *d = NULL;
+	Fnt *usedfont, *curfont, *nextfont;
+	int utf8strlen, utf8charlen, utf8err, render = x || y || w || h;
+	long utf8codepoint = 0;
+	const char *utf8str;
+	FcCharSet *fccharset;
+	FcPattern *fcpattern;
+	FcPattern *match;
+	XftResult result;
+	int charexists = 0, overflow = 0;
+	/* keep track of a couple codepoints for which we have no match. */
+	static unsigned int nomatches[128], ellipsis_width, invalid_width;
+	static const char invalid[] = "ï¿½";
+
+	if (!drw || (render && (!drw->scheme || !w)) || !text || !drw->fonts)
+		return 0;
+
+	if (!render) {
+		w = invert ? invert : ~invert;
+	} else {
+		XSetForeground(drw->dpy, drw->gc, drw->scheme[invert ? ColFg : ColBg].pixel);
+		XFillRectangle(drw->dpy, drw->drawable, drw->gc, x, y, w, h);
+		if (w < lpad)
+			return x + w;
+		d = XftDrawCreate(drw->dpy, drw->drawable,
+		                  drw->visual, drw->cmap);
+		x += lpad;
+		w -= lpad;
+	}
+
+	usedfont = drw->fonts;
+	if (!ellipsis_width && render)
+		ellipsis_width = drw_fontset_getwidth(drw, "...");
+	if (!invalid_width && render)
+		invalid_width = drw_fontset_getwidth(drw, invalid);
+	while (1) {
+		ew = ellipsis_len = utf8err = utf8charlen = utf8strlen = 0;
+		utf8str = text;
+		nextfont = NULL;
+		while (*text) {
+			utf8charlen = utf8decode(text, &utf8codepoint, &utf8err);
+			for (curfont = drw->fonts; curfont; curfont = curfont->next) {
+				charexists = charexists || XftCharExists(drw->dpy, curfont->xfont, utf8codepoint);
+				if (charexists) {
+					drw_font_getexts(curfont, text, utf8charlen, &tmpw, NULL);
+					if (ew + ellipsis_width <= w) {
+						/* keep track where the ellipsis still fits */
+						ellipsis_x = x + ew;
+						ellipsis_w = w - ew;
+						ellipsis_len = utf8strlen;
+					}
+
+					if (ew + tmpw > w) {
+						overflow = 1;
+						if (!render)
+							x += tmpw;
+						else
+							utf8strlen = ellipsis_len;
+					} else if (curfont == usedfont) {
+						text += utf8charlen;
+						utf8strlen += utf8err ? 0 : utf8charlen;
+						ew += utf8err ? 0 : tmpw;
+					} else {
+						nextfont = curfont;
+					}
+					break;
+				}
+			}
+
+			if (overflow || !charexists || nextfont || utf8err)
+				break;
+			else
+				charexists = 0;
+		}
+
+		if (utf8strlen) {
+			if (render) {
+				ty = y + (h - usedfont->h) / 2 + usedfont->xfont->ascent;
+				XftDrawStringUtf8(d, &drw->scheme[invert ? ColBg : ColFg],
+				                  usedfont->xfont, x, ty, (XftChar8 *)utf8str, utf8strlen);
+			}
+			x += ew;
+			w -= ew;
+		}
+		if (utf8err && (!render || invalid_width < w)) {
+			if (render)
+				drw_text(drw, x, y, w, h, 0, invalid, invert);
+			x += invalid_width;
+			w -= invalid_width;
+		}
+		if (render && overflow)
+			drw_text(drw, ellipsis_x, y, ellipsis_w, h, 0, "...", invert);
+
+		if (!*text || overflow) {
+			break;
+		} else if (nextfont) {
+			charexists = 0;
+			usedfont = nextfont;
+		} else {
+			hash = (unsigned int)utf8codepoint;
+			hash = ((hash >> 16) ^ hash) * 0x21F0AAAD;
+			hash = ((hash >> 15) ^ hash) * 0xD35A2D97;
+			h0 = ((hash >> 15) ^ hash) % sizeof(nomatches)/sizeof(nomatches[0]);
+			h1 = (hash >> 17) % sizeof(nomatches)/sizeof(nomatches[0]);
+			if (nomatches[h0] == utf8codepoint || nomatches[h1] == utf8codepoint)
+				goto no_match;
+
+			fccharset = FcCharSetCreate();
+			FcCharSetAddChar(fccharset, utf8codepoint);
+
+			if (!drw->fonts->pattern) {
+				die("the first font in the cache must be loaded from a font string.");
+			}
+
+			fcpattern = FcPatternDuplicate(drw->fonts->pattern);
+			FcPatternAddCharSet(fcpattern, FC_CHARSET, fccharset);
+			FcPatternAddBool(fcpattern, FC_SCALABLE, FcTrue);
+
+			FcConfigSubstitute(NULL, fcpattern, FcMatchPattern);
+			FcDefaultSubstitute(fcpattern);
+			match = XftFontMatch(drw->dpy, drw->screen, fcpattern, &result);
+
+			FcCharSetDestroy(fccharset);
+			FcPatternDestroy(fcpattern);
+
+			if (match) {
+				usedfont = xfont_create(drw, NULL, match);
+				if (usedfont && XftCharExists(drw->dpy, usedfont->xfont, utf8codepoint)) {
+					for (curfont = drw->fonts; curfont->next; curfont = curfont->next)
+						;
+					curfont->next = usedfont;
+				} else {
+					xfont_free(usedfont);
+					nomatches[nomatches[h0] ? h1 : h0] = utf8codepoint;
+no_match:
+					usedfont = drw->fonts;
+				}
+			}
+		}
+	}
+	if (d)
+		XftDrawDestroy(d);
+
+	return x + (render ? w : 0);
+}
+
+void
+drw_map(Drw *drw, Window win, int x, int y, unsigned int w, unsigned int h)
+{
+	if (!drw)
+		return;
+
+	XCopyArea(drw->dpy, drw->drawable, win, drw->gc, x, y, w, h, x, y);
+	XSync(drw->dpy, False);
+}
+
+unsigned int
+drw_fontset_getwidth(Drw *drw, const char *text)
+{
+	if (!drw || !drw->fonts || !text)
+		return 0;
+	return drw_text(drw, 0, 0, 0, 0, 0, text, 0);
+}
+
+unsigned int
+drw_fontset_getwidth_clamp(Drw *drw, const char *text, unsigned int n)
+{
+	unsigned int tmp = 0;
+	if (drw && drw->fonts && text && n)
+		tmp = drw_text(drw, 0, 0, 0, 0, 0, text, n);
+	return MIN(n, tmp);
+}
+
+void
+drw_font_getexts(Fnt *font, const char *text, unsigned int len, unsigned int *w, unsigned int *h)
+{
+	XGlyphInfo ext;
+
+	if (!font || !text)
+		return;
+
+	XftTextExtentsUtf8(font->dpy, font->xfont, (XftChar8 *)text, len, &ext);
+	if (w)
+		*w = ext.xOff;
+	if (h)
+		*h = font->h;
+}
+
+Cur *
+drw_cur_create(Drw *drw, int shape)
+{
+	Cur *cur;
+
+	if (!drw || !(cur = ecalloc(1, sizeof(Cur))))
+		return NULL;
+
+	cur->cursor = XCreateFontCursor(drw->dpy, shape);
+
+	return cur;
+}
+
+void
+drw_cur_free(Drw *drw, Cur *cursor)
+{
+	if (!cursor)
+		return;
+
+	XFreeCursor(drw->dpy, cursor->cursor);
+	free(cursor);
+}
+
+
+
+
+=== ./LICENSE ===
+MIT/X Consortium License
+
+Â© 2006-2019 Anselm R Garbe <anselm@garbe.ca>
+Â© 2006-2008 Sander van Dijk <a.h.vandijk@gmail.com>
+Â© 2006-2007 MichaÅ‚ Janeczek <janeczek@gmail.com>
+Â© 2007 Kris Maglione <jg@suckless.org>
+Â© 2009 Gottox <gottox@s01.de>
+Â© 2009 Markus Schnalke <meillo@marmaro.de>
+Â© 2009 Evan Gates <evan.gates@gmail.com>
+Â© 2010-2012 Connor Lane Smith <cls@lubutu.com>
+Â© 2014-2022 Hiltjo Posthuma <hiltjo@codemadness.org>
+Â© 2015-2019 Quentin Rameau <quinq@fifth.space>
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+
+=== ./config.def.h ===
+/* See LICENSE file for copyright and license details. */
+/* Default settings; can be overriden by command line. */
+
+static int topbar = 1;                      /* -b  option; if 0, dmenu appears at bottom     */
+static const unsigned int alpha = 0xff;     /* Amount of opacity. 0xff is opaque             */
+/* -fn option overrides fonts[0]; default X11 font or font set */
+static const char *fonts[] = {
+	"monospace:size=10"
+};
+static const char *prompt      = NULL;      /* -p  option; prompt to the left of input field */
+static const char *colors[SchemeLast][2] = {
+	/*     fg         bg       */
+	[SchemeNorm] = { "#bbbbbb", "#222222" },
+	[SchemeSel] = { "#eeeeee", "#005577" },
+	[SchemeOut] = { "#000000", "#00ffff" },
+};
+
+static const unsigned int alphas[SchemeLast][2] = {
+	[SchemeNorm] = { OPAQUE, alpha },
+	[SchemeSel] = { OPAQUE, alpha },
+	[SchemeOut] = { OPAQUE, alpha },
+};
+/* -l option; if nonzero, dmenu uses vertical list with given number of lines */
+static unsigned int lines      = 0;
+
+/*
+ * Characters not considered part of a word while deleting words
+ * for example: " /?\"&[]"
+ */
+static const char worddelimiters[] = " ";
+
+
+
+=== ./drw.o ===
+ELF          >                    ˜(          @     @   H…ÿt'SH‰ûH‹H…ÿtè    H‹;H‹sè    H‰ß[é    ÃAWA‰÷¾X   AVE‰ÆAUA‰ÍATI‰ÔUH‰ı¿   SHƒìL‰L$è    L‹L$D‰ñD‰êH‰ÃH‰hD‹D$PL‰æL‰H H‰ïD‰xL‰`D‰(D‰p‹D$P‰C(H‹D$XH‰C0è    H‰ï1É1ÒH‰C8H‰Æè    H‰ïE1É1ÉH‰C@A¸   º   H‰Æè    HƒÄH‰Ø[]A\A]A^A_ÃH…ÿtBATA‰ÔU‰õSH‰û‰7H‹w8‰WH…öt	H‹è    H‹sH‹{D‰á‰êD‹C(è    H‰C8[]A\ÃÃAWAVAUATUSHƒìH…ÿ„  H…ö„  I‰ÔH‰ûL4ÖA½   1íM9ì‚ğ   I‹VøH…Òtr‹sH‹{H‰T$è    H‹T$H…ÀI‰ÇuH‹=    H5    1Àè    é£   H‰×H‰T$è    H‹T$H…ÀuSH‹=    H5    1Àè    H‹{L‰şè    ëi1ÀH=    è    ¾(   ¿   è    1ÒH‰PH‰P‹%    ¾(   ¿   H‰D$è    A‹WA‰PH‹L$H‹SL‰xH‰HH‰H‰h H‰ÅIÿÅIƒîéÿÿÿH‰kPë1íHƒÄH‰è[]A\A]A^A_ÃH…ÿtSH‰ûH‹ è    H‰ß[éqıÿÿÃSH‰ûH‹w8H‹è    H‹s@H‹{è    H‹{Pè    H‰ß[é    H…ö”ÀH…Ò”ÁÈu6H…ÿt1SI‰ğH‰ÓH‹w H‹W0H‹H‰Ùè    …ÀuH‰ŞH=    [é    [ÃÃAWAVAUATUSHƒìH…ÿtpH…ötkHƒùveH…Òt`H‰|$I‰öH‰Ï¾   H‰ÍI‰Ôè    H‰ÃH…Àt=I‰ÅE1ÿK‹şH‹|$L‰îIƒÅè    C‹¼I‹UğIÿÇâÿÿÿ ÁáH	ÊI‰UğI9ïrËë1ÛHƒÄH‰Ø[]A\A]A^A_ÃH…ÿtH‰wPÃH…ÿtH‰wHÃH…ÿ„œ   H‹GHH…À„   AVA‰ÒAUATUSHƒìƒ|$@ tH‹PëH‹H‰ûA‰ôH‹w@H‹E‰ÎD‰ÅD‰T$A‰Íè    E…öH‹S@H‹s8H‹{D‹D$t‰l$@HƒÄE‰éD‰á[]A\A]A^é    ÿÍEMÿD‰á‰l$@HƒÄ[]A\A]A^é    ÃH…ÿt6‰ĞSH‰òH‰ûH‹w8H‹QPAQA‰ÉAPH‹K@A‰Àè    H‹{HƒÄ 1ö[é    ÃATUSHƒì dL‹$%(   L‰d$I‰ÌH…ÿt:H…öt5H‰û‰ÑH‰òH‹wH‹?L‰ÅLD$è    M…ät	¿D$A‰$H…ít‹C‰E H‹D$dH+%(   tè    HƒÄ []A\ÃAWAVAUATA‰ÌUD‰ÍSH‰ûHƒìxH‹„$°   ‰t$‰T$8D‰D$,H‰D$0dL‹,%(   L‰l$hA‰õA	Õ…Ò  H…ÿ„Õ  D‰À	ÈtHƒ{H „²  E…ä„©  A½   Hƒ|$0 „—  Hƒ{P „Œ  E…íu%ƒ¼$¸    „œ   ‹„$¸   1ÉH‰L$‰D$é”   1Àƒ¼$¸    H‹SH”ÀH‹s@H‹{HÁàH‹è    H‹S@H‹s8E‰áH‹{P‹D$4PD‹D$H‹L$è    XZA9ìsD‹l$Eåé  H‹K0H‹S A)ìH‹s8H‹{è    l$H‰D$D‰d$ë1ÀÇD$ÿÿÿÿH‰D$H‹CPD‰íƒåƒ=     H‰D$ u@„ítH5    H‰ßè    ‰    ƒ=     u@„ítH5    H‰ßè    ‰    1Àƒ¼$¸    •ÀE1ÿE1äH‰D$HD‰|$(D‰|$PD‰|$<H‹D$01íE1ÉE1Ò‰l$@H‰D$H‹D$Š „À„ñ  ‰ÂH    ÀêƒâD¶4E…ötrANÿH5    HcÑ"D¶à¸   A9Æ~&H‹|$Š„Òt[‰ÖƒæÀ@€ş€uPIÁäƒâ?HÿÀI	ÔëÕIüÿÿ ;L‰àHÁøHƒøt.HcÉH    E1ÿ‹ˆI9Ä}%ëA¼ıÿ  A¿   A¾   ëA‰ÆA¼ıÿ  A¿   D‰d$TH‹kPH…í„ğ   ƒ|$( tXH‹t$E1ÀHL$`D‰òH‰ïD‰L$TD‰T$(è    D‹T$(‹    D‹L$TDĞ9D$rW‹D$D‰L$@DĞ‰D$<‹D$D)Ğ‰D$Pë:H‹uH‹{D‰L$\‹T$TD‰T$Xè    D‹T$XD‹L$\…À‰D$(…wÿÿÿH‹m é^ÿÿÿ‹T$`B9D$s E…íuT$A¾   ë,D‰l$(D‹L$@E‰îë%H9l$ u'IcÖHT$E…ÿuEñA‰ÂE1öÇD$(   1íëE1öëÇD$(   E1ö‹D$(ƒğD	ğuH…íuE…ÿ…‘   E1ÛD‰\$(é
+şÿÿE1öE…Étuë1íE…É„  E1ÿE1ö1íE…ítQH‹D$ H‹t$HD‰T$@H‹PH‰Á‹D$,HÁæ+AHsHÑèAPAQ‹L$HL‹L$@H‹|$(D‹L$è    AYAZD‹T$@DT$D)T$E…ÿu
+ëUE1öE…Éu‘E…ít:‹D$9    s<‹„$¸   H‰ßE1ÉPH    PD‹D$<‹L$‹T$H‹t$è    ^_‹    D$)D$E‰ñE…õt?‹„$¸   E1ÉH‰ßPH    PD‹D$<‹L$`‹T$H‹t$Lè    ZYHƒ|$ …  é  H‹D$€8 „ì  Aƒá…â  H…ítE1öD‰t$(H‹D$H‰l$ H‰D$0é›üÿÿD‰àH    D‰d$0ÁèD1àiÀ­ªğ!‰ÂÁê1ÂiÒ—-ZÓ‰ĞÁè1ĞÁèA‰Çƒà‹AƒçL9à„p  Áê‰Ğ‰T$0ƒà‹L9à„X  è    D‰æH‰ÇI‰Æè    H‹CPHƒx uH=    1Àè    H‹CPH‹xè    L‰òH5    H‰ÅH‰Çè    H‰ïº   H5    è    H‰î1Ò1ÿè    H‰ïè    ‹sH‹{H‰êHL$dè    L‰÷H‰D$@è    H‰ïè    H‹D$@H‹l$ H…À„ÚşÿÿH‹{H‰Æè    I‰ÆH…ÀuH‹5    H=    1íè    ëV¾(   ¿   è    H‹{D‰âL‰öL‰pH‰Å1ÀH‰EA‹FAH‰} ‰Eè    …ÀtH‹CPH‰ÂH‹@ H…ÀuôH‰j éYşÿÿH‰ïè0ôÿÿH    D‰úƒ< t	D‹|$0AƒçF‰$¸H‹kPé+şÿÿHƒ|$ t
+H‹|$è    1ÀE…íED$‰D$D‹l$Dl$ëE1íëE1íH…ÿ…2ùÿÿH‹D$hdH+%(   tè    HƒÄxD‰è[]A\A]A^A_Ã1ÀH…ÿt)HƒP tH…ötPE1ÉE1À1Éj 1ÒV1öè    HƒÄÃ1ÀÃÃS1À‰ÓH…ÿt)HƒP t"H…öt…ÒtR1É1ÒE1ÉVE1À1öè    ZYë1À9ØGÃ[ÃATUSH‰ûH…ÿt1A‰ô¿   ¾   è    H‰ÅH…ÀuH‰ëëH‹{D‰æè    H‰E ëéH‰Ø[]A\ÃH…ötSH‰óH‹H‹6è    H‰ß[é    Ã       error, cannot load font from name: '%s'
+ error, cannot parse font name to pattern: '%s'
+ no font specified. error, cannot allocate color '%s' ... the first font in the cache must be loaded from a font string. charset scalable error, cannot load font from pattern.
+            €                              ï¿½  GCC: (GNU) 15.2.1 20250813           GNU  À           À                 zR x            -    FƒaÃ  D   8       º    BJE E(ŒD0†I8ƒDP…8D0A(B BBB,   €       H    GŒD†C ƒuABAÃÆÌ   H   °       E   BBB B(ŒA0†A8ƒDP)8D0A(B BBB      ü           FƒPÃ           0    Aƒj       4      G    Vƒi
+ÃEAAÃ  D   X      —    BBB B(ŒA0†A8ƒDP{8D0A(B BBB          
+          ´      
+       \   È      ¦    XEB ŒA(†A0ƒD@O
+0GÃ(AÆ BÌBÍBÎEQ0AÃ(AÆ BÌBÍBÎ (   (      <    HƒOA B(E0TCÃ   ,   T      v    BŒA†A ƒD@i AABŒ   „      P   BBB B(ŒD0†D8ƒG°Õ¸EÀO¸A°¸BÀ]¸B°}¸HÀW¸A°d¸HÀW¸A°a8D0A(B BBB            1    TJC K   $   4      :    AƒZH KAJ   (   \      E    BŒA†A ƒ}AB      ˆ          FƒSÃ                              ñÿ                                                                         -                         #                   3     @              =                     D                   S                    ^                                          j                      o      )               t      Y               y      l               ~                     ƒ      ’               ˆ      Ñ                     Ù               ’      â               —                      ¨                      ”                     µ     -       º       À                      È                      Ö                      à                      ó     ç       H       ş                      
+    /      E                           -                     4                     <                     H                     L    t             ]          0       f                     n    À      G       }                               —                 
+       ­    ¨      
+       »    ²      ¦       Ä                     Ó                     â                     ñ    X      <       ù                                          	    ”      v                            -                     >    
+      P      G                     U    Z      1       j                     x                     Š                     š                     «                     ¾                     Ò                     ã                     ö                     
+                                          (                     ;                     A                     P    ‹      :       k    Å      E       z                     Œ    
+             ™                      drw.c xfont_free ellipsis_width.6 invalid_width.5 invalid.4 lens.2 leading_mask.1 overlong.0 nomatches.3 .LC0 .LC1 .LC2 .LC3 .LC4 .LC5 .LC6 .LC7 .LC8 FcPatternDestroy XftFontClose drw_create ecalloc XCreatePixmap XCreateGC XSetLineAttributes drw_resize XFreePixmap drw_fontset_create XftFontOpenName stderr fprintf FcNameParse die drw_fontset_free drw_free XFreeGC drw_clr_create XftColorAllocName drw_scm_create drw_setfontset drw_setscheme drw_rect XSetForeground XFillRectangle XDrawRectangle drw_map XCopyArea XSync drw_font_getexts XftTextExtentsUtf8 __stack_chk_fail drw_text XftDrawCreate drw_fontset_getwidth XftCharExists XftDrawStringUtf8 FcCharSetCreate FcCharSetAddChar FcPatternDuplicate FcPatternAddCharSet FcPatternAddBool FcConfigSubstitute FcDefaultSubstitute XftFontMatch FcCharSetDestroy XftFontOpenPattern fputs XftDrawDestroy drw_fontset_getwidth_clamp drw_cur_create XCreateFontCursor drw_cur_free XFreeCursor                 üÿÿÿÿÿÿÿ             üÿÿÿÿÿÿÿZ             üÿÿÿÿÿÿÿŸ             üÿÿÿÿÿÿÿ²             üÿÿÿÿÿÿÿÑ             üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿ!            üÿÿÿÿÿÿÿ€         !   üÿÿÿÿÿÿÿ”         "   üÿÿÿÿÿÿÿ›            üÿÿÿÿÿÿÿ¢         #   üÿÿÿÿÿÿÿ´         $   üÿÿÿÿÿÿÿÅ         "   üÿÿÿÿÿÿÿÌ            üÿÿÿÿÿÿÿÓ         #   üÿÿÿÿÿÿÿß            üÿÿÿÿÿÿÿê            üÿÿÿÿÿÿÿï         %   üÿÿÿÿÿÿÿş            üÿÿÿÿÿÿÿ%            üÿÿÿÿÿÿÿ‚         &   üÿÿÿÿÿÿÿ            üÿÿÿÿÿÿÿª         (   üÿÿÿÿÿÿÿ³         &   üÿÿÿÿÿÿÿì         *   üÿÿÿÿÿÿÿú            üÿÿÿÿÿÿÿA            üÿÿÿÿÿÿÿd         )   üÿÿÿÿÿÿÿ         /   üÿÿÿÿÿÿÿ         3   üÿÿÿÿÿÿÿÏ         6   üÿÿÿÿÿÿÿı         7   üÿÿÿÿÿÿÿâ         /   üÿÿÿÿÿÿÿ         0   üÿÿÿÿÿÿÿ1         9   üÿÿÿÿÿÿÿ`            ÿ      t            üÿÿÿÿÿÿÿ|         :   üÿÿÿÿÿÿÿ‚                   ˆ            û      —            <       Ÿ         :   üÿÿÿÿÿÿÿ¥            ü      ú                                      o            üÿÿÿÿÿÿÿÚ         5   üÿÿÿÿÿÿÿå                   +         ;   üÿÿÿÿÿÿÿB	         <   üÿÿÿÿÿÿÿs	            ü      Š	            <       ¡	         8   üÿÿÿÿÿÿÿ©	            ü      Î	            üÿÿÿÿÿÿÿå	         8   üÿÿÿÿÿÿÿ;
+            üÿÿÿÿÿÿÿ–
+         =   üÿÿÿÿÿÿÿ¤
+         >   üÿÿÿÿÿÿÿ¶
+            üÿÿÿÿÿÿÿ½
+         %   üÿÿÿÿÿÿÿÊ
+         ?   üÿÿÿÿÿÿÿÔ
+            üÿÿÿÿÿÿÿß
+         @   üÿÿÿÿÿÿÿî
+            üÿÿÿÿÿÿÿó
+         A   üÿÿÿÿÿÿÿÿ
+         B   üÿÿÿÿÿÿÿ         C   üÿÿÿÿÿÿÿ         D   üÿÿÿÿÿÿÿ(         E   üÿÿÿÿÿÿÿ0            üÿÿÿÿÿÿÿO         F   üÿÿÿÿÿÿÿ^         "   üÿÿÿÿÿÿÿe            üÿÿÿÿÿÿÿl         G   üÿÿÿÿÿÿÿ}            üÿÿÿÿÿÿÿ§         ;   üÿÿÿÿÿÿÿÓ            üÿÿÿÿÿÿÿ         H   üÿÿÿÿÿÿÿD         7   üÿÿÿÿÿÿÿ~         8   üÿÿÿÿÿÿÿ´         8   üÿÿÿÿÿÿÿß            üÿÿÿÿÿÿÿø         K   üÿÿÿÿÿÿÿ         M   üÿÿÿÿÿÿÿ(             üÿÿÿÿÿÿÿ¼            üÿÿÿÿÿÿÿ          %   üÿÿÿÿÿÿÿ5         0   üÿÿÿÿÿÿÿS         1   üÿÿÿÿÿÿÿ         4   üÿÿÿÿÿÿÿ$            üÿÿÿÿÿÿÿ                      <             -       „             ç       ´             /                   t                        8            À      \                  ¤                  ¸            ¨      Ì            ²      ,            X      X            ”      ˆ            
+                  Z      8            ‹      `            Å      Œ            
+       .symtab .strtab .shstrtab .rela.text .data .bss .rodata.str1.1 .rodata .comment .note.GNU-stack .note.gnu.property .rela.eh_frame                                                                                            @       )                                   @               ¨      ¸                          &                     i                                     ,                     p                                    1      2               p      	                            @                     €      D                               H      0               Ä                                   Q                      à                                     a                     à      0                              y                                                         t      @               `&      °         
+                                       °      P                          	                             ¥                                                   (      ƒ                              
+
+
+=== ./stest.1 ===
+.TH STEST 1 dmenu\-VERSION
+.SH NAME
+stest \- filter a list of files by properties
+.SH SYNOPSIS
+.B stest
+.RB [ -abcdefghlpqrsuwx ]
+.RB [ -n
+.IR file ]
+.RB [ -o
+.IR file ]
+.RI [ file ...]
+.SH DESCRIPTION
+.B stest
+takes a list of files and filters by the files' properties, analogous to
+.IR test (1).
+Files which pass all tests are printed to stdout. If no files are given, stest
+reads files from stdin.
+.SH OPTIONS
+.TP
+.B \-a
+Test hidden files.
+.TP
+.B \-b
+Test that files are block specials.
+.TP
+.B \-c
+Test that files are character specials.
+.TP
+.B \-d
+Test that files are directories.
+.TP
+.B \-e
+Test that files exist.
+.TP
+.B \-f
+Test that files are regular files.
+.TP
+.B \-g
+Test that files have their set-group-ID flag set.
+.TP
+.B \-h
+Test that files are symbolic links.
+.TP
+.B \-l
+Test the contents of a directory given as an argument.
+.TP
+.BI \-n " file"
+Test that files are newer than
+.IR file .
+.TP
+.BI \-o " file"
+Test that files are older than
+.IR file .
+.TP
+.B \-p
+Test that files are named pipes.
+.TP
+.B \-q
+No files are printed, only the exit status is returned.
+.TP
+.B \-r
+Test that files are readable.
+.TP
+.B \-s
+Test that files are not empty.
+.TP
+.B \-u
+Test that files have their set-user-ID flag set.
+.TP
+.B \-v
+Invert the sense of tests, only failing files pass.
+.TP
+.B \-w
+Test that files are writable.
+.TP
+.B \-x
+Test that files are executable.
+.SH EXIT STATUS
+.TP
+.B 0
+At least one file passed all tests.
+.TP
+.B 1
+No files passed all tests.
+.TP
+.B 2
+An error occurred.
+.SH SEE ALSO
+.IR dmenu (1),
+.IR test (1)
+
+
+
+=== ./util.h ===
+/* See LICENSE file for copyright and license details. */
+
+#define MAX(A, B)               ((A) > (B) ? (A) : (B))
+#define MIN(A, B)               ((A) < (B) ? (A) : (B))
+#define BETWEEN(X, A, B)        ((A) <= (X) && (X) <= (B))
+#define LENGTH(X)               (sizeof (X) / sizeof (X)[0])
+
+void die(const char *fmt, ...);
+void *ecalloc(size_t nmemb, size_t size);
