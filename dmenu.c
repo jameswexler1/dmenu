@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,11 +39,16 @@ struct item {
 
 static char text[BUFSIZ] = "";
 static char *embed;
+static char *answerfile, *answerstatefile, *answertext;
 static int bh, mw, mh;
+static int answermode = 0;
 static int inputw = 0, promptw, passwd = 0;
 static int lrpad; /* sum of left and right padding */
 static int reject_no_match = 0;
+static long long answersize, answermtime;
 static size_t cursor;
+static size_t answerlen, answerpos;
+static unsigned long long answerhash;
 static struct item *items = NULL;
 static struct item *matches, *matchend;
 static struct item *prev, *curr, *next, *sel;
@@ -177,6 +183,180 @@ max_textw(void)
 	return len;
 }
 
+static int
+answerpunct(char c)
+{
+	return strchr(".!?,;:", c) != NULL;
+}
+
+static size_t
+answerskipspaces(size_t pos)
+{
+	while (pos < answerlen && answertext[pos] == ' ')
+		pos++;
+	return pos;
+}
+
+static size_t
+answernextrune(size_t pos)
+{
+	if (pos >= answerlen)
+		return answerlen;
+	for (pos++; pos < answerlen && ((unsigned char)answertext[pos] & 0xc0) == 0x80; pos++)
+		;
+	return pos;
+}
+
+static size_t
+answerpageend(size_t pos)
+{
+	char c;
+	int avail, w;
+	size_t end, lastpunct = 0, lastspace = 0, next;
+
+	if (!answertext || pos >= answerlen)
+		return answerlen;
+
+	avail = mw - promptw;
+	if (avail <= lrpad)
+		return answerskipspaces(answernextrune(pos));
+
+	for (end = pos; end < answerlen; end = next) {
+		next = answernextrune(end);
+		c = answertext[next];
+		answertext[next] = '\0';
+		w = TEXTW(answertext + pos);
+		answertext[next] = c;
+		if (w > avail)
+			break;
+		if (answertext[next - 1] == ' ')
+			lastspace = next;
+		else if (answerpunct(answertext[next - 1]))
+			lastpunct = next;
+	}
+
+	if (end >= answerlen)
+		return answerlen;
+	if (end == pos)
+		return answerskipspaces(answernextrune(pos));
+	if (lastpunct > pos)
+		return answerskipspaces(lastpunct);
+	if (lastspace > pos)
+		return answerskipspaces(lastspace);
+	return answerskipspaces(end);
+}
+
+static size_t
+answerprevpage(size_t pos)
+{
+	size_t cur = 0, next, prev = 0;
+
+	if (!pos)
+		return 0;
+	while (cur < pos) {
+		prev = cur;
+		next = answerpageend(cur);
+		if (next >= pos || next <= cur)
+			break;
+		cur = next;
+	}
+	return prev;
+}
+
+static unsigned long long
+answerhashbytes(const char *s, size_t len)
+{
+	unsigned long long h = 1469598103934665603ULL;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		h ^= (unsigned char)s[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static void
+answersavestate(void)
+{
+	FILE *fp;
+
+	if (!answerstatefile)
+		return;
+	if (answerpos > answerlen)
+		answerpos = answerlen;
+	if (!(fp = fopen(answerstatefile, "w")))
+		return;
+	fprintf(fp, "size=%lld\nmtime=%lld\nhash=%llx\npos=%zu\n",
+	        answersize, answermtime, answerhash, answerpos);
+	fclose(fp);
+}
+
+static void
+answerloadstate(void)
+{
+	FILE *fp;
+	long long size = 0, mtime = 0;
+	size_t pos = 0;
+	unsigned long long hash = 0;
+
+	answerpos = 0;
+	if (!answerstatefile || !(fp = fopen(answerstatefile, "r")))
+		return;
+	if (fscanf(fp, "size=%lld\nmtime=%lld\nhash=%llx\npos=%zu\n",
+	           &size, &mtime, &hash, &pos) == 4 &&
+	    size == answersize && mtime == answermtime && hash == answerhash &&
+	    pos < answerlen)
+		answerpos = answerskipspaces(pos);
+	fclose(fp);
+}
+
+static int
+answerload(void)
+{
+	FILE *fp;
+	struct stat st;
+	char *raw;
+	size_t i, n, j;
+
+	if (!answerfile || stat(answerfile, &st) == -1 || st.st_size <= 0)
+		return 0;
+	if (!(fp = fopen(answerfile, "rb")))
+		return 0;
+	raw = ecalloc((size_t)st.st_size + 1, 1);
+	n = fread(raw, 1, (size_t)st.st_size, fp);
+	fclose(fp);
+	if (!n) {
+		free(raw);
+		return 0;
+	}
+
+	answerhash = answerhashbytes(raw, n);
+	answersize = (long long)st.st_size;
+	answermtime = (long long)st.st_mtime;
+	answertext = ecalloc(n + 1, 1);
+	for (i = 0, j = 0; i < n; i++) {
+		if (isspace((unsigned char)raw[i])) {
+			if (j && answertext[j - 1] != ' ')
+				answertext[j++] = ' ';
+		} else {
+			answertext[j++] = raw[i];
+		}
+	}
+	while (j && answertext[j - 1] == ' ')
+		j--;
+	answertext[j] = '\0';
+	answerlen = j;
+	free(raw);
+	if (!answerlen)
+		return 0;
+
+	answerstatefile = ecalloc(strlen(answerfile) + strlen(".dmenu-state") + 1, 1);
+	sprintf(answerstatefile, "%s.dmenu-state", answerfile);
+	answerloadstate();
+	return 1;
+}
+
 static void
 cleanup(void)
 {
@@ -188,9 +368,19 @@ cleanup(void)
 	for (i = 0; items && items[i].text; ++i)
 		free(items[i].text);
 	free(items);
+	free(answertext);
+	free(answerstatefile);
 	drw_free(drw);
 	XSync(dpy, False);
 	XCloseDisplay(dpy);
+}
+
+static void
+answerclose(int status)
+{
+	answersavestate();
+	cleanup();
+	exit(status);
 }
 
 static char *
@@ -239,6 +429,19 @@ drawmenu(void)
 		drw_setscheme(drw, scheme[SchemeSel]);
 		x = drw_text(drw, x, 0, promptw, bh, lrpad / 2, prompt, 0);
 	}
+
+	if (answermode) {
+		size_t end = answerpageend(answerpos);
+		char c = answertext[end];
+
+		answertext[end] = '\0';
+		drw_setscheme(drw, scheme[SchemeNorm]);
+		drw_text(drw, x, 0, mw - x, bh, lrpad / 2, answertext + answerpos, 0);
+		answertext[end] = c;
+		drw_map(drw, win, 0, 0, mw, mh);
+		return;
+	}
+
 	/* draw input field */
 	w = (lines > 0 || !matches) ? mw - x : inputw;
 	drw_setscheme(drw, scheme[SchemeNorm]);
@@ -510,12 +713,36 @@ keypress(XKeyEvent *ev)
 	len = XmbLookupString(xic, ev, buf, sizeof buf, &ksym, &status);
 	switch (status) {
 	default: /* XLookupNone, XBufferOverflow */
+		if (answermode)
+			answerclose(0);
 		return;
 	case XLookupChars: /* composed string from input method */
+		if (answermode)
+			answerclose(0);
 		goto insert;
 	case XLookupKeySym:
 	case XLookupBoth: /* a KeySym and a string are returned: use keysym */
 		break;
+	}
+
+	if (answermode) {
+		unsigned int mods = ev->state & ~(LockMask | Mod2Mask);
+
+		if (!mods && (ksym == XK_Left || ksym == XK_KP_Left)) {
+			answerpos = answerprevpage(answerpos);
+			answersavestate();
+			drawmenu();
+			return;
+		}
+		if (!mods && (ksym == XK_Right || ksym == XK_KP_Right)) {
+			size_t end = answerpageend(answerpos);
+			if (end < answerlen)
+				answerpos = end;
+			answersavestate();
+			drawmenu();
+			return;
+		}
+		answerclose(ksym == XK_Escape ? 1 : 0);
 	}
 
 	if (ev->state & ControlMask) {
@@ -714,6 +941,9 @@ buttonpress(XButtonEvent *ev)
 
 	if (ev->window != win)
 		return;
+
+	if (answermode)
+		answerclose(0);
 
 	/* right-click: exit */
 	if (ev->button == Button3)
@@ -932,7 +1162,7 @@ setup(void)
 
 	/* calculate menu geometry */
 	bh = drw->fonts->h + 2;
-	lines = MAX(lines, 0);
+	lines = answermode ? 0 : MAX(lines, 0);
 	mh = (lines + 1) * bh;
 	promptw = (prompt && *prompt) ? TEXTW(prompt) - lrpad / 4 : 0;
 #ifdef XINERAMA
@@ -990,8 +1220,9 @@ setup(void)
 		}
 	}
 	promptw = (prompt && *prompt) ? TEXTW(prompt) - lrpad / 4 : 0;
-	inputw = mw / 3; /* input width: ~33% of monitor width */
-	match();
+	inputw = answermode ? 0 : mw / 3; /* input width: ~33% of monitor width */
+	if (!answermode)
+		match();
 
 	/* create menu window */
 	swa.override_redirect = True;
@@ -1029,7 +1260,7 @@ setup(void)
 static void
 usage(void)
 {
-	die("usage: dmenu [-bfiPrvF] [-l lines] [-p prompt] [-fn font] [-m monitor]\n"
+	die("usage: dmenu [-bfiPrvF] [-A answerfile] [-l lines] [-p prompt] [-fn font] [-m monitor]\n"
 	    "             [-nb color] [-nf color] [-sb color] [-sf color] [-w windowid]");
 }
 
@@ -1062,7 +1293,10 @@ main(int argc, char *argv[])
 		else if (i + 1 == argc)
 			usage();
 		/* these options take one argument */
-		else if (!strcmp(argv[i], "-l"))   /* number of lines in vertical list */
+		else if (!strcmp(argv[i], "-A")) { /* answer display mode */
+			answermode = 1;
+			answerfile = argv[++i];
+		} else if (!strcmp(argv[i], "-l"))   /* number of lines in vertical list */
 			lines = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-m"))
 			mon = atoi(argv[++i]);
@@ -1085,6 +1319,8 @@ main(int argc, char *argv[])
 
 	if (!setlocale(LC_CTYPE, "") || !XSupportsLocale())
 		fputs("warning: no locale support\n", stderr);
+	if (answermode && !answerload())
+		return 1;
 	if (!(dpy = XOpenDisplay(NULL)))
 		die("cannot open display");
 	screen = DefaultScreen(dpy);
@@ -1102,11 +1338,13 @@ main(int argc, char *argv[])
 	lrpad = drw->fonts->h;
 
 #ifdef __OpenBSD__
-	if (pledge("stdio rpath", NULL) == -1)
+	if (pledge(answermode ? "stdio rpath wpath cpath" : "stdio rpath", NULL) == -1)
 		die("pledge");
 #endif
 
-	if (fast && !isatty(0)) {
+	if (answermode) {
+		grabkeyboard();
+	} else if (fast && !isatty(0)) {
 		grabkeyboard();
 		readstdin();
 	} else {
@@ -1118,4 +1356,3 @@ main(int argc, char *argv[])
 
 	return 1; /* unreachable */
 }
-

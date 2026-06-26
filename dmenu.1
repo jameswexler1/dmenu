@@ -4,6 +4,8 @@ dmenu \- dynamic menu
 .SH SYNOPSIS
 .B dmenu
 .RB [ \-bfiPrvF ]
+.RB [ \-A
+.IR answerfile ]
 .RB [ \-l
 .IR lines ]
 .RB [ \-m
@@ -42,6 +44,14 @@ dmenu appears at the bottom of the screen.
 .TP
 .B \-F
 disables fuzzy matching.
+.TP
+.BI \-A " answerfile"
+display
+.I answerfile
+as a persistent horizontal answer pager.  Left and Right move through the answer,
+and any other key or mouse input closes dmenu while preserving the current
+position in
+.IR answerfile .dmenu-state.
 .TP
 .B \-c
 dmenu appears centered on the screen.
@@ -95,6 +105,11 @@ embed into windowid.
 .SH USAGE
 dmenu is completely controlled by the keyboard.  Items are selected using the
 arrow keys, page up, page down, home, and end.
+.P
+In answer pager mode
+.RB ( \-A ),
+plain Left and Right move through the answer.  Any other key or mouse input
+closes dmenu without printing to stdout.
 .TP
 .B Tab
 Copy the selected item to the input field.
