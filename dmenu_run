@@ -1,2 +1,27 @@
 #!/bin/sh
-dmenu_path | dmenu "$@" | ${SHELL:-"/bin/sh"} &
+blacklist="${XDG_CONFIG_HOME:-$HOME/.config}/dmenu/blacklist"
+
+# Filter the cached list at launch so edits take effect immediately.
+commands() {
+    if [ ! -r "$blacklist" ]; then
+        dmenu_path
+        return
+    fi
+    dmenu_path | awk '
+        FILENAME != "-" {
+            sub(/\r$/, "")
+            if (/^[[:space:]]*(#|$)/) next
+            if (/\*$/) prefix[++n] = substr($0, 1, length($0) - 1)
+            else hidden[$0] = 1
+            next
+        }
+        $0 in hidden { next }
+        {
+            for (i = 1; i <= n; i++)
+                if (index($0, prefix[i]) == 1) next
+            print
+        }
+    ' "$blacklist" -
+}
+
+commands | dmenu "$@" | "${SHELL:-/bin/sh}" &
